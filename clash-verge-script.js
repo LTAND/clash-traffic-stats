@@ -187,5 +187,17 @@ function main(config, profileName) {
 
   config.rules = topToAdd.concat(mergedBase);
 
+  // ================= Hysteria2 自动切换 BBR 动态自适应带宽 =================
+  // 删除机场虚标的固定 up/down（避免 Brutal 暴力发包丢包与运营商 UDP 限速），
+  // 留空后 Mihomo 自动回退到 Google BBR，随任意宽带/热点动态适配速度。
+  if (Array.isArray(config.proxies)) {
+    for (const p of config.proxies) {
+      if (p && String(p.type).toLowerCase() === 'hysteria2') {
+        delete p.up;
+        delete p.down;
+      }
+    }
+  }
+
   return config;
 }
