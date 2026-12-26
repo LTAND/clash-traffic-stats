@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Zero-dependency, zero-open-port local Clash (Mihomo) per-app traffic collector."""
+"""Zero-dependency, zero-open-port local Clash (Mihomo) per-app & domain traffic collector."""
 
+import ctypes
 import datetime
 import http.client
 import json
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +37,8 @@ POLL_INTERVAL = 2.0
 RETRY_INTERVAL = 5.0
 FLUSH_INTERVAL = 15.0
 KEEP_DAYS = 370
+KEEP_DOMAIN_DAYS = 90
+TOP_DOMAINS_PER_APP_DAY = 30
 
 
 def _parse_yaml_scalar(raw: str) -> str:
@@ -43,7 +47,6 @@ def _parse_yaml_scalar(raw: str) -> str:
         return ""
     if (val[0] == "'" and val[-1] == "'") or (val[0] == '"' and val[-1] == '"'):
         return val[1:-1].strip()
-    # Strip trailing inline YAML comment for unquoted values
     val = re.split(r"\s+#", val, maxsplit=1)[0].strip()
     return val
 
@@ -105,9 +108,66 @@ def read_clash_api_config(verge_dir: str = CLASH_VERGE_DIR) -> tuple[str, int, s
     return host, port, secret, allowed
 
 
+def read_pe_description(exe_path: str) -> str:
+    """Read FileDescription or ProductName from a Windows executable using version.dll."""
+    if not exe_path or os.name != "nt" or not os.path.isfile(exe_path):
+        return ""
+    try:
+        version = ctypes.windll.version
+        version.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+        version.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+        version.GetFileVersionInfoW.argtypes = [
+            wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p
+        ]
+        version.GetFileVersionInfoW.restype = wintypes.BOOL
+        version.VerQueryValueW.argtypes = [
+            ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint)
+        ]
+        version.VerQueryValueW.restype = wintypes.BOOL
+
+        dummy = wintypes.DWORD(0)
+        size = version.GetFileVersionInfoSizeW(exe_path, ctypes.byref(dummy))
+        if not size:
+            return ""
+        buf = ctypes.create_string_buffer(size)
+        if not version.GetFileVersionInfoW(exe_path, 0, size, buf):
+            return ""
+
+        lang_pairs: list[str] = []
+        ptr = ctypes.c_void_p()
+        length = ctypes.c_uint(0)
+        if version.VerQueryValueW(buf, r"\VarFileInfo\Translation", ctypes.byref(ptr), ctypes.byref(length)):
+            if ptr.value and length.value >= 4:
+                count = length.value // 4
+                raw_words = (ctypes.c_uint16 * (count * 2)).from_address(ptr.value)
+                for i in range(count):
+                    lang_pairs.append(f"{raw_words[i * 2]:04x}{raw_words[i * 2 + 1]:04x}")
+
+        for fallback in ("080404b0", "040904b0"):
+            if fallback not in lang_pairs:
+                lang_pairs.append(fallback)
+
+        for field in ("FileDescription", "ProductName"):
+            for lp in lang_pairs:
+                sub = rf"\StringFileInfo\{lp}\{field}"
+                val_ptr = ctypes.c_void_p()
+                val_len = ctypes.c_uint(0)
+                if version.VerQueryValueW(buf, sub, ctypes.byref(val_ptr), ctypes.byref(val_len)):
+                    if val_ptr.value and val_len.value > 0:
+                        text = ctypes.wstring_at(val_ptr.value).strip()
+                        if text:
+                            return text[:80]
+    except Exception:
+        pass
+    return ""
+
+
 def init_db(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=10.0)
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    cur_mode = conn.execute("PRAGMA journal_mode;").fetchone()
+    if not cur_mode or str(cur_mode[0]).lower() != "wal":
+        conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute(
         """
@@ -122,33 +182,100 @@ def init_db(db_path: str) -> sqlite3.Connection:
         ) WITHOUT ROWID;
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS daily_app_domain_traffic (
+            day TEXT NOT NULL,
+            app TEXT NOT NULL,
+            host TEXT NOT NULL,
+            proxy_up INTEGER NOT NULL DEFAULT 0,
+            proxy_down INTEGER NOT NULL DEFAULT 0,
+            direct_up INTEGER NOT NULL DEFAULT 0,
+            direct_down INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (day, app, host)
+        ) WITHOUT ROWID;
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS app_meta (
+            app TEXT PRIMARY KEY,
+            label TEXT NOT NULL
+        ) WITHOUT ROWID;
+        """
+    )
     conn.commit()
     return conn
 
 
-def flush_pending(db: sqlite3.Connection, pending: dict[tuple[str, str], list[int]]) -> None:
-    if not pending:
-        return
-    rows = [
-        (day, app, vals[0], vals[1], vals[2], vals[3])
-        for (day, app), vals in pending.items()
-        if vals[0] or vals[1] or vals[2] or vals[3]
-    ]
-    if rows:
-        db.executemany(
-            """
-            INSERT INTO daily_app_traffic (day, app, proxy_up, proxy_down, direct_up, direct_down)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(day, app) DO UPDATE SET
-                proxy_up = proxy_up + excluded.proxy_up,
-                proxy_down = proxy_down + excluded.proxy_down,
-                direct_up = direct_up + excluded.direct_up,
-                direct_down = direct_down + excluded.direct_down;
-            """,
-            rows,
-        )
+def flush_pending(
+    db: sqlite3.Connection,
+    pending: dict[tuple[str, str], list[int]],
+    pending_domains: dict[tuple[str, str, str], list[int]] | None = None,
+    pending_meta: dict[str, str] | None = None,
+) -> None:
+    dirty = False
+
+    if pending:
+        rows = [
+            (day, app, vals[0], vals[1], vals[2], vals[3])
+            for (day, app), vals in pending.items()
+            if vals[0] or vals[1] or vals[2] or vals[3]
+        ]
+        if rows:
+            db.executemany(
+                """
+                INSERT INTO daily_app_traffic (day, app, proxy_up, proxy_down, direct_up, direct_down)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(day, app) DO UPDATE SET
+                    proxy_up = proxy_up + excluded.proxy_up,
+                    proxy_down = proxy_down + excluded.proxy_down,
+                    direct_up = direct_up + excluded.direct_up,
+                    direct_down = direct_down + excluded.direct_down;
+                """,
+                rows,
+            )
+            dirty = True
+        pending.clear()
+
+    if pending_domains:
+        drows = [
+            (day, app, host, vals[0], vals[1], vals[2], vals[3])
+            for (day, app, host), vals in pending_domains.items()
+            if vals[0] or vals[1] or vals[2] or vals[3]
+        ]
+        if drows:
+            db.executemany(
+                """
+                INSERT INTO daily_app_domain_traffic (day, app, host, proxy_up, proxy_down, direct_up, direct_down)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(day, app, host) DO UPDATE SET
+                    proxy_up = proxy_up + excluded.proxy_up,
+                    proxy_down = proxy_down + excluded.proxy_down,
+                    direct_up = direct_up + excluded.direct_up,
+                    direct_down = direct_down + excluded.direct_down;
+                """,
+                drows,
+            )
+            dirty = True
+        pending_domains.clear()
+
+    if pending_meta:
+        mrows = [(app, label) for app, label in pending_meta.items() if app and label]
+        if mrows:
+            db.executemany(
+                """
+                INSERT INTO app_meta (app, label)
+                VALUES (?, ?)
+                ON CONFLICT(app) DO UPDATE SET label = excluded.label;
+                """,
+                mrows,
+            )
+            dirty = True
+        pending_meta.clear()
+
+    if dirty:
         db.commit()
-    pending.clear()
 
 
 def export_stats_js(
@@ -159,6 +286,8 @@ def export_stats_js(
     status_detail: str = "",
 ) -> None:
     cutoff = (datetime.date.today() - datetime.timedelta(days=KEEP_DAYS)).isoformat()
+    domain_cutoff = (datetime.date.today() - datetime.timedelta(days=KEEP_DOMAIN_DAYS)).isoformat()
+
     rows = db.execute(
         """
         SELECT day, app, proxy_up, proxy_down, direct_up, direct_down
@@ -169,12 +298,36 @@ def export_stats_js(
         (cutoff,),
     ).fetchall()
 
+    domain_rows = db.execute(
+        """
+        SELECT day, app, host, proxy_up, proxy_down, direct_up, direct_down
+        FROM (
+            SELECT
+                day, app, host, proxy_up, proxy_down, direct_up, direct_down,
+                ROW_NUMBER() OVER (
+                    PARTITION BY day, app
+                    ORDER BY (proxy_up + proxy_down + direct_up + direct_down) DESC
+                ) AS rn
+            FROM daily_app_domain_traffic
+            WHERE day >= ?
+        )
+        WHERE rn <= ?
+        ORDER BY day ASC, app ASC, (proxy_up + proxy_down + direct_up + direct_down) DESC;
+        """,
+        (domain_cutoff, TOP_DOMAINS_PER_APP_DAY),
+    ).fetchall()
+
+    meta_rows = db.execute("SELECT app, label FROM app_meta;").fetchall()
+    app_meta = {app: label for app, label in meta_rows}
+
     payload = {
         "generatedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "status": status,
         "controller": controller,
         "statusDetail": status_detail,
         "rows": rows,
+        "domainRows": domain_rows,
+        "appMeta": app_meta,
     }
     js = "window.CLASH_TRAFFIC_DATA = " + json.dumps(
         payload, ensure_ascii=False, separators=(",", ":")
@@ -199,6 +352,16 @@ def extract_app_name(meta: dict) -> str:
     return "System / Unknown"
 
 
+def extract_host(meta: dict) -> str:
+    host = (meta.get("host") or "").strip().lower()
+    if host:
+        return host
+    dest_ip = (meta.get("destinationIP") or "").strip()
+    if dest_ip:
+        return dest_ip
+    return "(unknown)"
+
+
 def classify_chain(chains: list) -> str:
     if not chains:
         return "direct"
@@ -211,16 +374,30 @@ def classify_chain(chains: list) -> str:
 
 
 class TrafficTracker:
-    """Computes incremental per-app traffic deltas without double-counting."""
+    """Computes incremental per-app and per-domain traffic deltas without double-counting."""
 
-    def __init__(self) -> None:
+    def __init__(self, existing_meta_apps: set[str] | None = None) -> None:
         self.seeded = False
         self.seen_conns: dict[str, tuple[int, int]] = {}
         self.pending: dict[tuple[str, str], list[int]] = {}
+        self.pending_domains: dict[tuple[str, str, str], list[int]] = {}
+        self.pending_meta: dict[str, str] = {}
+        self.checked_apps: set[str] = set(existing_meta_apps or ())
 
     def reset_stream(self) -> None:
         self.seeded = False
         self.seen_conns.clear()
+
+    def _maybe_record_meta(self, app: str, meta: dict) -> None:
+        if app in self.checked_apps or app == "System / Unknown":
+            return
+        proc_path = (meta.get("processPath") or "").strip()
+        if not proc_path:
+            return
+        self.checked_apps.add(app)
+        desc = read_pe_description(proc_path)
+        if desc and desc.lower() != app.lower():
+            self.pending_meta[app] = desc
 
     def process_snapshot(self, payload: dict, day: str | None = None) -> None:
         today = day or datetime.date.today().isoformat()
@@ -235,6 +412,8 @@ class TrafficTracker:
                 up = int(conn.get("upload") or 0)
                 down = int(conn.get("download") or 0)
                 next_seen[cid] = (up, down)
+                meta = conn.get("metadata") or {}
+                self._maybe_record_meta(extract_app_name(meta), meta)
             self.seen_conns = next_seen
             self.seeded = True
             return
@@ -253,6 +432,10 @@ class TrafficTracker:
                 dd = down - prev[1] if down >= prev[1] else 0
             next_seen[cid] = (up, down)
 
+            meta = conn.get("metadata") or {}
+            app = extract_app_name(meta)
+            self._maybe_record_meta(app, meta)
+
             if du <= 0 and dd <= 0:
                 continue
 
@@ -260,18 +443,29 @@ class TrafficTracker:
             if kind == "reject":
                 continue
 
-            app = extract_app_name(conn.get("metadata") or {})
             key = (today, app)
             bucket = self.pending.get(key)
             if bucket is None:
                 bucket = [0, 0, 0, 0]
                 self.pending[key] = bucket
+
+            host = extract_host(meta)
+            dkey = (today, app, host)
+            dbucket = self.pending_domains.get(dkey)
+            if dbucket is None:
+                dbucket = [0, 0, 0, 0]
+                self.pending_domains[dkey] = dbucket
+
             if kind == "direct":
                 bucket[2] += du
                 bucket[3] += dd
+                dbucket[2] += du
+                dbucket[3] += dd
             else:
                 bucket[0] += du
                 bucket[1] += dd
+                dbucket[0] += du
+                dbucket[1] += dd
 
         self.seen_conns = next_seen
 
@@ -356,6 +550,7 @@ def read_stats_meta(stats_js_path: str) -> dict | None:
             "controller": data.get("controller"),
             "statusDetail": data.get("statusDetail"),
             "rowCount": len(data.get("rows") or []),
+            "domainRowCount": len(data.get("domainRows") or []),
         }
     except Exception:
         return None
@@ -372,7 +567,7 @@ def cmd_status() -> int:
         print(f"采集状态: {meta['status']} ({meta['controller']})")
         if meta.get("statusDetail"):
             print(f"状态说明: {meta['statusDetail']}")
-        print(f"数据更新: {meta['generatedAt']} (记录行数: {meta['rowCount']})")
+        print(f"数据更新: {meta['generatedAt']} (应用行数: {meta['rowCount']}, 域名行数: {meta['domainRowCount']})")
     else:
         print("数据文件: 尚未生成")
     return 0
@@ -459,14 +654,14 @@ def cmd_self_test() -> int:
                     "upload": 1000,
                     "download": 5000,
                     "chains": ["日本JP-HY2", "节点选择"],
-                    "metadata": {"process": "chrome.exe", "host": "should-not-store.example"},
+                    "metadata": {"process": "chrome.exe", "host": "API.Example.com"},
                 },
                 {
                     "id": "c2",
                     "upload": 200,
                     "download": 300,
                     "chains": ["DIRECT"],
-                    "metadata": {"process": "Weixin.exe"},
+                    "metadata": {"process": "Weixin.exe", "host": "mmbiz.qpic.cn"},
                 },
             ]
         },
@@ -477,35 +672,35 @@ def cmd_self_test() -> int:
                     "upload": 1500,
                     "download": 7000,
                     "chains": ["日本JP-HY2", "节点选择"],
-                    "metadata": {"process": "chrome.exe", "host": "should-not-store.example"},
+                    "metadata": {"process": "chrome.exe", "host": "API.Example.com"},
                 },
                 {
                     "id": "c2",
                     "upload": 450,
                     "download": 900,
                     "chains": ["DIRECT"],
-                    "metadata": {"process": "Weixin.exe"},
+                    "metadata": {"process": "Weixin.exe", "host": "mmbiz.qpic.cn"},
                 },
                 {
                     "id": "c3",
                     "upload": 100,
                     "download": 400,
                     "chains": ["新加坡SG-A", "自动选择"],
-                    "metadata": {"process": "chrome.exe"},
+                    "metadata": {"process": "chrome.exe", "host": "api.example.com"},
                 },
                 {
                     "id": "c4",
                     "upload": 999,
                     "download": 8888,
                     "chains": ["REJECT"],
-                    "metadata": {"process": "adtracker.exe"},
+                    "metadata": {"process": "adtracker.exe", "host": "ad.example.com"},
                 },
                 {
                     "id": "c5",
                     "upload": 50,
                     "download": 150,
                     "chains": ["日本JP-HY2", "节点选择"],
-                    "metadata": {"process": "", "processPath": r"C:\Apps\app.exe"},
+                    "metadata": {"process": "", "processPath": r"C:\Apps\app.exe", "destinationIP": "1.2.3.4"},
                 },
             ]
         },
@@ -543,13 +738,11 @@ def cmd_self_test() -> int:
         fake_verge = os.path.join(tmpdir, "verge")
         os.makedirs(fake_verge)
 
-        # Verify non-loopback rejection
         with open(os.path.join(fake_verge, "clash-verge.yaml"), "w", encoding="utf-8") as f:
             f.write("external-controller: '0.0.0.0:9097'\nsecret: 'abc'\n")
         _, _, _, allowed = read_clash_api_config(fake_verge)
         assert allowed is False, "Non-loopback host must be rejected"
 
-        # Verify config auto-discovery fallback to config.yaml
         with open(os.path.join(fake_verge, "clash-verge.yaml"), "w", encoding="utf-8") as f:
             f.write("external-controller: ''\nsecret: 'ignored'\n")
         with open(os.path.join(fake_verge, "config.yaml"), "w", encoding="utf-8") as f:
@@ -567,7 +760,8 @@ def cmd_self_test() -> int:
             tracker.process_snapshot(snap1)
             hc, snap2 = fetch_connections(hc, h, p, sec)
             tracker.process_snapshot(snap2)
-            flush_pending(db, tracker.pending)
+            tracker.pending_meta["chrome.exe"] = "Google Chrome"
+            flush_pending(db, tracker.pending, tracker.pending_domains, tracker.pending_meta)
             export_stats_js(db, js_path, "connected", f"{h}:{p}", "")
         finally:
             if hc is not None:
@@ -581,6 +775,9 @@ def cmd_self_test() -> int:
         rows = db.execute(
             "SELECT day, app, proxy_up, proxy_down, direct_up, direct_down FROM daily_app_traffic ORDER BY app"
         ).fetchall()
+        drows = db.execute(
+            "SELECT day, app, host, proxy_up, proxy_down, direct_up, direct_down FROM daily_app_domain_traffic ORDER BY app, host"
+        ).fetchall()
         db.close()
 
         expected = [
@@ -588,17 +785,26 @@ def cmd_self_test() -> int:
             (today, "app.exe", 50, 150, 0, 0),
             (today, "chrome.exe", 600, 2400, 0, 0),
         ]
-        assert rows == expected, f"SQLite mismatch:\n  got:      {rows}\n  expected: {expected}"
+        assert rows == expected, f"SQLite app mismatch:\n  got:      {rows}\n  expected: {expected}"
+
+        expected_domains = [
+            (today, "Weixin.exe", "mmbiz.qpic.cn", 0, 0, 250, 600),
+            (today, "app.exe", "1.2.3.4", 50, 150, 0, 0),
+            (today, "chrome.exe", "api.example.com", 600, 2400, 0, 0),
+        ]
+        assert drows == expected_domains, f"SQLite domain mismatch:\n  got:      {drows}\n  expected: {expected_domains}"
 
         with open(js_path, "r", encoding="utf-8") as f:
             js_text = f.read()
-        assert "should-not-store.example" not in js_text, "Hostname leaked into stats-data.js!"
+        assert "ad.example.com" not in js_text, "Rejected host leaked into stats-data.js!"
         assert js_text.startswith("window.CLASH_TRAFFIC_DATA = ") and js_text.rstrip().endswith(";")
         parsed = json.loads(js_text[len("window.CLASH_TRAFFIC_DATA = "):].rstrip().rstrip(";"))
         assert parsed["status"] == "connected"
         assert len(parsed["rows"]) == 3
+        assert len(parsed["domainRows"]) == 3
+        assert parsed["appMeta"].get("chrome.exe") == "Google Chrome"
 
-    print("SELF-TEST PASSED: seeding, deltas, proxy/direct/reject classification, privacy, loopback guard, and stats-data.js verified.")
+    print("SELF-TEST PASSED: seeding, deltas, domains, reject filter, appMeta, loopback guard, and stats-data.js verified.")
     return 0
 
 
@@ -614,7 +820,8 @@ def run_collector() -> int:
         pass
 
     db = init_db(DB_PATH)
-    tracker = TrafficTracker()
+    existing_meta = {r[0] for r in db.execute("SELECT app FROM app_meta;").fetchall()}
+    tracker = TrafficTracker(existing_meta_apps=existing_meta)
     http_conn: http.client.HTTPConnection | None = None
     last_status = ""
     last_detail = ""
@@ -622,7 +829,6 @@ def run_collector() -> int:
     controller_label = "127.0.0.1:9097"
 
     try:
-        # Remove stale stop marker if present at fresh startup
         if os.path.exists(STOP_PATH):
             try:
                 os.remove(STOP_PATH)
@@ -639,7 +845,7 @@ def run_collector() -> int:
                     os.remove(STOP_PATH)
                 except OSError:
                     pass
-                flush_pending(db, tracker.pending)
+                flush_pending(db, tracker.pending, tracker.pending_domains, tracker.pending_meta)
                 export_stats_js(db, STATS_JS_PATH, "stopped", controller_label, "采集器已手动停止")
                 return 0
 
@@ -651,10 +857,13 @@ def run_collector() -> int:
                 detail = f"出于安全限制，仅允许连接本机回环地址，已拒绝：{controller_label}"
                 tracker.reset_stream()
                 if status != last_status or detail != last_detail:
-                    flush_pending(db, tracker.pending)
-                    export_stats_js(db, STATS_JS_PATH, status, controller_label, detail)
-                    last_status, last_detail = status, detail
-                    last_flush = time.monotonic()
+                    try:
+                        flush_pending(db, tracker.pending, tracker.pending_domains, tracker.pending_meta)
+                        export_stats_js(db, STATS_JS_PATH, status, controller_label, detail)
+                        last_status, last_detail = status, detail
+                        last_flush = time.monotonic()
+                    except sqlite3.OperationalError:
+                        pass
                 time.sleep(RETRY_INTERVAL)
                 continue
 
@@ -682,10 +891,13 @@ def run_collector() -> int:
 
             now = time.monotonic()
             if status != last_status or detail != last_detail or (now - last_flush) >= FLUSH_INTERVAL:
-                flush_pending(db, tracker.pending)
-                export_stats_js(db, STATS_JS_PATH, status, controller_label, detail)
-                last_status, last_detail = status, detail
-                last_flush = now
+                try:
+                    flush_pending(db, tracker.pending, tracker.pending_domains, tracker.pending_meta)
+                    export_stats_js(db, STATS_JS_PATH, status, controller_label, detail)
+                    last_status, last_detail = status, detail
+                    last_flush = now
+                except sqlite3.OperationalError:
+                    pass
 
             time.sleep(sleep_sec)
     finally:
@@ -695,7 +907,7 @@ def run_collector() -> int:
             except Exception:
                 pass
         try:
-            flush_pending(db, tracker.pending)
+            flush_pending(db, tracker.pending, tracker.pending_domains, tracker.pending_meta)
         except Exception:
             pass
         try:

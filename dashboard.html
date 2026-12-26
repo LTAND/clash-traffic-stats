@@ -3,12 +3,13 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Clash 应用流量统计看板</title>
+<title>Clash 应用与域名流量统计看板</title>
 <style>
   :root {
     --bg: #f4f6fa;
     --surface: #ffffff;
     --surface-2: #f8fafc;
+    --surface-3: #f1f5f9;
     --border: #e2e8f0;
     --text: #0f172a;
     --text-muted: #64748b;
@@ -26,6 +27,7 @@
       --bg: #0b1120;
       --surface: #111827;
       --surface-2: #1e293b;
+      --surface-3: #0f172a;
       --border: #1f2937;
       --text: #f1f5f9;
       --text-muted: #94a3b8;
@@ -49,7 +51,7 @@
     -webkit-font-smoothing: antialiased;
   }
   .wrap {
-    max-width: 1120px;
+    max-width: 1180px;
     margin: 0 auto;
     padding: 20px 18px 40px;
   }
@@ -198,10 +200,40 @@
     gap: 10px;
     margin-bottom: 12px;
   }
+  .section-title-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
   .section-head h2 {
     margin: 0;
     font-size: 15px;
     font-weight: 600;
+  }
+  .view-switch {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    gap: 2px;
+  }
+  .view-btn {
+    border: none;
+    background: transparent;
+    box-shadow: none;
+    padding: 4px 11px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+  .view-btn:hover { background: transparent; color: var(--text); }
+  .view-btn.active {
+    background: var(--surface);
+    color: var(--proxy);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   }
   .legend {
     display: flex;
@@ -241,7 +273,7 @@
     border: 1px solid var(--border);
     background: var(--surface-2);
     color: var(--text);
-    min-width: 180px;
+    min-width: 220px;
   }
   .filter-pill {
     box-shadow: none;
@@ -280,9 +312,89 @@
   th:hover { color: var(--text); }
   th .sort-ind { margin-left: 4px; font-size: 11px; }
   tbody tr:last-child td { border-bottom: none; }
-  tbody tr:hover { background: var(--surface-2); }
+  tbody tr.app-row.clickable { cursor: pointer; }
+  tbody tr.app-row:hover { background: var(--surface-2); }
+  tbody tr.detail-row td {
+    padding: 0;
+    background: var(--surface-3);
+    border-bottom: 1px solid var(--border);
+  }
+  .detail-box {
+    padding: 8px 16px 12px 44px;
+  }
+  .detail-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .detail-table th, .detail-table td {
+    padding: 6px 8px;
+    border-bottom: 1px dashed var(--border);
+    cursor: default;
+  }
+  .detail-table tr:last-child td { border-bottom: none; }
+  .detail-table td:first-child, .detail-table th:first-child { text-align: left; }
+  .detail-host {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .rank { color: var(--text-muted); width: 32px; }
-  .app-name { font-weight: 600; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+  .app-cell { max-width: 320px; }
+  .app-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .caret {
+    display: inline-block;
+    width: 12px;
+    font-size: 11px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .app-title {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .domain-badge {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+  .app-raw {
+    display: block;
+    font-size: 11px;
+    color: var(--text-muted);
+    padding-left: 18px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .host-title {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 600;
+    font-size: 12.5px;
+    display: block;
+    max-width: 340px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .host-apps {
+    display: block;
+    font-size: 11px;
+    color: var(--text-muted);
+    max-width: 340px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .sub-bytes { display: block; font-size: 11px; color: var(--text-muted); font-weight: 400; }
   .proxy-text { color: var(--proxy); font-weight: 600; }
   .direct-text { color: var(--direct); font-weight: 600; }
@@ -303,6 +415,11 @@
     color: var(--text-muted);
     font-size: 13px;
   }
+  .hint {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin: -4px 0 10px;
+  }
   footer {
     margin-top: 14px;
     font-size: 12px;
@@ -315,7 +432,7 @@
 <div class="wrap">
   <header>
     <div class="title-block">
-      <h1>Clash 应用流量统计看板</h1>
+      <h1>Clash 应用与域名流量统计看板</h1>
       <div class="subtitle">
         <span id="statusPill" class="pill"><span class="dot"></span><span id="statusText">读取中...</span></span>
         <span id="updatedAt"></span>
@@ -378,20 +495,27 @@
 
   <div class="card">
     <div class="section-head">
-      <h2>应用流量排行</h2>
+      <div class="section-title-group">
+        <h2>流量排行</h2>
+        <div class="view-switch" id="viewSwitch">
+          <button class="view-btn active" data-view="app" type="button">按应用</button>
+          <button class="view-btn" data-view="domain" type="button">按域名</button>
+        </div>
+      </div>
       <div class="table-toolbar">
-        <input id="searchInput" type="search" placeholder="搜索应用名（如 chrome.exe）" />
+        <input id="searchInput" type="search" placeholder="搜索中文名 / 进程名 / 域名" />
         <button class="filter-pill active" data-filter="all" type="button">全部</button>
         <button class="filter-pill" data-filter="proxy" type="button">走过代理</button>
         <button class="filter-pill" data-filter="direct" type="button">纯直连</button>
       </div>
     </div>
+    <div class="hint" id="viewHint">点击任意带有域名数量的应用行，可展开查看该应用访问过的域名/IP 流量明细</div>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th class="rank">#</th>
-            <th data-sort="app">应用名<span class="sort-ind" id="sort-app"></span></th>
+            <th data-sort="name"><span id="nameColHeader">应用名</span><span class="sort-ind" id="sort-name"></span></th>
             <th data-sort="proxy">代理流量<span class="sort-ind" id="sort-proxy"></span></th>
             <th data-sort="direct">直连流量<span class="sort-ind" id="sort-direct"></span></th>
             <th data-sort="total">总流量<span class="sort-ind" id="sort-total"></span></th>
@@ -404,7 +528,7 @@
   </div>
 
   <footer>
-    零第三方依赖 · 仅本机回环采集 · 不记录任何域名、网址或 IP，仅按「日期 + 进程名」统计字节数
+    零第三方依赖 · 仅本机回环采集 · 所有应用与域名流量数据仅保存在本地 SQLite，不上传任何云端
   </footer>
 </div>
 
@@ -415,12 +539,160 @@
 (function () {
   "use strict";
 
+  // Built-in Chinese display names (keys must be lowercase)
+  const APP_LABELS = {
+    // 浏览器
+    "chrome.exe": "Google Chrome 浏览器",
+    "msedge.exe": "Microsoft Edge 浏览器",
+    "msedgewebview2.exe": "Edge 网页组件",
+    "firefox.exe": "Firefox 火狐浏览器",
+    "quark.exe": "夸克浏览器",
+    "brave.exe": "Brave 浏览器",
+    "360se.exe": "360 安全浏览器",
+    "360chrome.exe": "360 极速浏览器",
+    "qqbrowser.exe": "QQ 浏览器",
+
+    // AI 与开发工具
+    "antigravity.exe": "Antigravity AI 助手",
+    "language_server.exe": "Antigravity 后台语言服务",
+    "code.exe": "VS Code 编辑器",
+    "cursor.exe": "Cursor AI 编辑器",
+    "git.exe": "Git",
+    "git-remote-https.exe": "Git HTTPS 传输",
+    "node.exe": "Node.js",
+    "python.exe": "Python",
+    "pythonw.exe": "Python (静默)",
+    "clash-verge.exe": "Clash Verge 代理客户端",
+    "verge-mihomo.exe": "Mihomo 代理内核",
+    "hbuilderx.exe": "HBuilderX 开发工具",
+    "idea64.exe": "IntelliJ IDEA",
+    "powershell.exe": "PowerShell",
+    "wslservice.exe": "WSL Linux 子系统服务",
+    "cargo.exe": "Rust 包管理器 (Cargo)",
+    "rustup-init.exe": "Rust 工具链安装器",
+    "winget.exe": "WinGet 包管理器",
+
+    // 聊天、会议与办公
+    "weixin.exe": "微信",
+    "weixinext.exe": "微信扩展组件",
+    "wechat.exe": "微信 (旧版)",
+    "wechatappex.exe": "微信小程序 / 内置浏览器",
+    "crashpad_handler.exe": "微信崩溃日志上报",
+    "qq.exe": "QQ",
+    "wxwork.exe": "企业微信",
+    "wxdrive.exe": "企业微信微盘",
+    "wemailnode.exe": "企业微信邮件",
+    "dingtalk.exe": "钉钉",
+    "feishu.exe": "飞书",
+    "video_conference_sdk.exe": "飞书音视频会议",
+    "wemeetapp.exe": "腾讯会议",
+    "foxmail.exe": "Foxmail 邮箱",
+    "wps.exe": "WPS 文字",
+    "et.exe": "WPS 表格",
+    "wpp.exe": "WPS 演示",
+    "wpspdf.exe": "WPS PDF",
+    "wpsoffice.exe": "WPS Office",
+    "wpscloudsvr.exe": "WPS 云文档服务",
+    "doubao.exe": "豆包桌面端",
+    "ima.copilot.exe": "腾讯 ima 知识库",
+    "telegram.exe": "Telegram 电报",
+    "discord.exe": "Discord",
+
+    // 网盘与下载
+    "adrive.exe": "阿里云盘",
+    "quarkclouddrive.exe": "夸克网盘",
+    "baidunetdisk.exe": "百度网盘",
+    "baidunetdiskhost.exe": "百度网盘传输核心",
+    "yundetectservice.exe": "百度网盘检测服务",
+    "thunder.exe": "迅雷",
+    "thunderplatform.exe": "迅雷平台核心",
+    "downloadsdkserver.exe": "迅雷下载引擎",
+    "aria2c.exe": "aria2 下载器",
+    "misterdownloadmanager.exe": "MDM 下载器",
+
+    // 远程控制与局域网
+    "gameviewer.exe": "网易 UU 远程",
+    "gameviewerservice.exe": "网易 UU 远程服务",
+    "gameviewerserver.exe": "网易 UU 远程被控推流",
+    "gameviewerhealthd.exe": "网易 UU 远程守护",
+    "sunloginclient.exe": "向日葵远程控制",
+    "awesun.exe": "向日葵远程控制",
+    "todesk.exe": "ToDesk 远程控制",
+    "todesk_service.exe": "ToDesk 后台服务",
+    "localsend_app.exe": "LocalSend 局域网互传",
+
+    // 联想 / 小米 电脑管家全家桶
+    "lenovopcmanagerservice.exe": "联想电脑管家服务",
+    "lenovoappupdate.exe": "联想应用更新",
+    "lisfservice.exe": "联想互联网软件框架服务",
+    "lenovointernetsoftwareframework.exe": "联想互联网软件框架",
+    "lenovo.modern.imcontroller.exe": "联想系统接口基础服务",
+    "lenovo.modern.imcontroller.pluginhost.device.exe": "联想设备插件宿主",
+    "appvant.exe": "联想电脑管家模块 (Appvant)",
+    "slbagent.exe": "联想电脑管家模块 (SLBAgent)",
+    "xiaomipcmanager.exe": "小米电脑管家",
+    "miservice.exe": "小米电脑服务",
+    "micont_service.exe": "小米互联互通服务",
+    "mafsvr.exe": "小米管家埋点服务 (MAFSvr)",
+
+    // 安全软件
+    "hipsdaemon.exe": "火绒安全后台服务",
+    "hipsmain.exe": "火绒安全主界面",
+    "hipstray.exe": "火绒安全托盘",
+    "hrupdate.exe": "火绒安全更新",
+    "wsctrlsvc.exe": "火绒联网控制服务",
+
+    // 影音与音乐
+    "cloudmusic.exe": "网易云音乐",
+    "qqmusic.exe": "QQ 音乐",
+    "kugou.exe": "酷狗音乐",
+    "kwmusic.exe": "酷我音乐",
+    "lx-music-desktop.exe": "洛雪音乐",
+    "bodian_pc.exe": "波点音乐",
+    "qqlive.exe": "腾讯视频",
+    "qqliveplayer.exe": "腾讯视频播放器",
+    "qqliveservice.exe": "腾讯视频服务",
+    "qyclient.exe": "爱奇艺",
+    "youkudesktop.exe": "优酷",
+    "douyin.exe": "抖音桌面版",
+    "哔哩哔哩.exe": "B 站客户端",
+
+    // 游戏平台
+    "steam.exe": "Steam 游戏平台",
+    "battle.net.exe": "战网客户端",
+    "epicgameslauncher.exe": "Epic 游戏平台",
+    "5eclient.exe": "5E 对战平台",
+    "leigod.exe": "雷神加速器",
+    "uu.exe": "网易 UU 加速器",
+    "wegame.exe": "腾讯 WeGame",
+    "gamingservices.exe": "Xbox 游戏服务",
+
+    // 系统与后台更新
+    "svchost.exe": "Windows 系统宿主服务",
+    "smartscreen.exe": "Windows Defender 安全筛选",
+    "explorer.exe": "Windows 文件资源管理器",
+    "taskhostw.exe": "Windows 任务宿主进程",
+    "backgroundtaskhost.exe": "Windows 后台任务宿主",
+    "windowspackagemanagerserver.exe": "WinGet 包管理服务",
+    "systemsettings.exe": "Windows 系统设置",
+    "lsass.exe": "Windows 安全认证服务 (LSASS)",
+    "updater.exe": "Google 自动更新服务",
+    "officeclicktorun.exe": "Office 在线更新服务",
+    "filecoauth.exe": "OneDrive / Office 协同服务",
+    "bingkeyboardupdater.exe": "必应输入法更新",
+    "radeonsoftware.exe": "AMD 显卡驱动软件",
+    "onedrive.exe": "OneDrive 网盘",
+    "system / unknown": "系统 / 未知进程",
+  };
+
   const state = {
     range: "today",
+    view: "app",
     filter: "all",
     search: "",
     sortKey: "proxy",
     sortDir: "desc",
+    expandedApps: new Set(),
     timer: null,
   };
 
@@ -454,13 +726,20 @@
     });
   }
 
+  function getAppLabel(app, appMeta) {
+    const low = String(app || "").toLowerCase();
+    if (APP_LABELS[low]) return APP_LABELS[low];
+    if (appMeta && appMeta[app]) return appMeta[app];
+    return app;
+  }
+
   function getDateBounds(range, allRows) {
     const now = new Date();
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const todayIso = toIsoDate(today);
     if (range === "today") return { start: todayIso, end: todayIso };
     if (range === "week") {
-      const dow = (today.getDay() + 6) % 7; // Monday = 0
+      const dow = (today.getDay() + 6) % 7;
       return { start: toIsoDate(addDays(today, -dow)), end: todayIso };
     }
     if (range === "7d") return { start: toIsoDate(addDays(today, -6)), end: todayIso };
@@ -547,7 +826,6 @@
 
     let svg = '<svg class="chart" viewBox="0 0 ' + width + " " + height + '" preserveAspectRatio="xMidYMid meet">';
 
-    // Y gridlines (0, 50%, 100%)
     for (const frac of [0, 0.5, 1]) {
       const y = padT + plotH * (1 - frac);
       const label = frac === 0 ? "0" : formatBytes(scaleMax * frac);
@@ -605,11 +883,29 @@
     });
   }
 
+  function renderRatioCell(proxy, direct) {
+    const total = proxy + direct;
+    const pShare = total > 0 ? (proxy / total) * 100 : 0;
+    const dShare = total > 0 ? 100 - pShare : 0;
+    return (
+      '<td class="bar-cell">' +
+        '<div class="ratio-bar">' +
+          '<div class="ratio-proxy" style="width:' + pShare.toFixed(1) + '%"></div>' +
+          '<div class="ratio-direct" style="width:' + dShare.toFixed(1) + '%"></div>' +
+        "</div>" +
+        '<div class="ratio-text">代理 ' + pShare.toFixed(0) + "% · 直连 " + dShare.toFixed(0) + "%</div>" +
+      "</td>"
+    );
+  }
+
   function render() {
     const data = window.CLASH_TRAFFIC_DATA || null;
     renderStatus(data);
 
     const allRows = (data && Array.isArray(data.rows)) ? data.rows : [];
+    const allDomainRows = (data && Array.isArray(data.domainRows)) ? data.domainRows : [];
+    const appMeta = (data && data.appMeta && typeof data.appMeta === "object") ? data.appMeta : {};
+
     const bounds = getDateBounds(state.range, allRows);
     document.getElementById("rangeLabel").textContent =
       bounds.start === bounds.end ? bounds.start : bounds.start + " 至 " + bounds.end;
@@ -633,9 +929,36 @@
       de.direct += du + dd;
 
       let ae = appMap.get(app);
-      if (!ae) { ae = { app: app, pUp: 0, pDown: 0, dUp: 0, dDown: 0 }; appMap.set(app, ae); }
+      if (!ae) {
+        ae = { app: app, label: getAppLabel(app, appMeta), pUp: 0, pDown: 0, dUp: 0, dDown: 0 };
+        appMap.set(app, ae);
+      }
       ae.pUp += ru; ae.pDown += rd;
       ae.dUp += du; ae.dDown += dd;
+    }
+
+    // Aggregate domains in selected date range
+    const domainsByApp = new Map(); // app -> Map(host -> stats)
+    const hostMap = new Map();      // host -> { host, pUp, pDown, dUp, dDown, apps: Set }
+
+    for (const dr of allDomainRows) {
+      const day = dr[0], app = dr[1], host = dr[2];
+      const ru = Number(dr[3]) || 0, rd = Number(dr[4]) || 0;
+      const du = Number(dr[5]) || 0, dd = Number(dr[6]) || 0;
+      if (day < bounds.start || day > bounds.end) continue;
+
+      let dm = domainsByApp.get(app);
+      if (!dm) { dm = new Map(); domainsByApp.set(app, dm); }
+      let hd = dm.get(host);
+      if (!hd) { hd = { host: host, pUp: 0, pDown: 0, dUp: 0, dDown: 0 }; dm.set(host, hd); }
+      hd.pUp += ru; hd.pDown += rd;
+      hd.dUp += du; hd.dDown += dd;
+
+      let gh = hostMap.get(host);
+      if (!gh) { gh = { host: host, pUp: 0, pDown: 0, dUp: 0, dDown: 0, apps: new Set() }; hostMap.set(host, gh); }
+      gh.pUp += ru; gh.pDown += rd;
+      gh.dUp += du; gh.dDown += dd;
+      gh.apps.add(app);
     }
 
     const proxySum = pUp + pDown;
@@ -654,6 +977,13 @@
       a.proxy = a.pUp + a.pDown;
       a.direct = a.dUp + a.dDown;
       a.total = a.proxy + a.direct;
+      const dm = domainsByApp.get(a.app);
+      a.domains = dm ? Array.from(dm.values()).map(function (d) {
+        d.proxy = d.pUp + d.pDown;
+        d.direct = d.dUp + d.dDown;
+        d.total = d.proxy + d.direct;
+        return d;
+      }).sort(function (x, y) { return (y.proxy - x.proxy) || (y.total - x.total); }) : [];
       return a;
     });
 
@@ -661,7 +991,7 @@
     document.getElementById("kpiApps").textContent = String(apps.length);
     document.getElementById("kpiTopApp").textContent =
       topProxy && topProxy.proxy > 0
-        ? "Top 1 代理: " + topProxy.app + " (" + formatBytes(topProxy.proxy) + ")"
+        ? "Top 1 代理: " + topProxy.label + " (" + formatBytes(topProxy.proxy) + ")"
         : "Top 1 代理: -";
 
     const chartDays = state.range === "all" && allRows.length > 0 && listDays(bounds.start, bounds.end).length > 60
@@ -669,52 +999,147 @@
       : listDays(bounds.start, bounds.end);
     renderChart(chartDays, dayMap);
 
-    // Filter & sort table
-    const q = state.search.trim().toLowerCase();
-    const filtered = apps.filter(function (a) {
-      if (q && a.app.toLowerCase().indexOf(q) === -1) return false;
-      if (state.filter === "proxy" && a.proxy <= 0) return false;
-      if (state.filter === "direct" && a.proxy > 0) return false;
-      return true;
-    });
+    // Update headers & sort arrows
+    document.getElementById("nameColHeader").textContent = state.view === "app" ? "应用名" : "域名 / 目标 IP";
+    document.getElementById("viewHint").textContent = state.view === "app"
+      ? "点击任意带有域名数量的应用行，可展开查看该应用访问过的域名/IP 流量明细"
+      : "展示时间范围内各域名/IP 的累计流量（每个应用每天自动保留 Top 30 域名）";
 
-    filtered.sort(function (a, b) {
-      const mul = state.sortDir === "asc" ? 1 : -1;
-      if (state.sortKey === "app") return a.app.localeCompare(b.app) * mul;
-      return ((a[state.sortKey] - b[state.sortKey]) || (b.total - a.total)) * mul;
-    });
-
-    ["app", "proxy", "direct", "total"].forEach(function (k) {
+    ["name", "proxy", "direct", "total"].forEach(function (k) {
       const el = document.getElementById("sort-" + k);
       el.textContent = state.sortKey === k ? (state.sortDir === "asc" ? "▲" : "▼") : "";
     });
 
     const tbody = document.getElementById("tableBody");
-    if (filtered.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="6" class="empty">当前时间段或筛选条件下暂无流量记录</td></tr>';
-      return;
-    }
+    const q = state.search.trim().toLowerCase();
 
-    tbody.innerHTML = filtered.map(function (a, idx) {
-      const pShare = a.total > 0 ? (a.proxy / a.total) * 100 : 0;
-      const dShare = a.total > 0 ? 100 - pShare : 0;
-      return (
-        "<tr>" +
-          '<td class="rank">' + (idx + 1) + "</td>" +
-          '<td class="app-name" title="' + escapeHtml(a.app) + '">' + escapeHtml(a.app) + "</td>" +
-          '<td><span class="proxy-text">' + formatBytes(a.proxy) + '</span><span class="sub-bytes">↓ ' + formatBytes(a.pDown) + " / ↑ " + formatBytes(a.pUp) + "</span></td>" +
-          '<td><span class="direct-text">' + formatBytes(a.direct) + '</span><span class="sub-bytes">↓ ' + formatBytes(a.dDown) + " / ↑ " + formatBytes(a.dUp) + "</span></td>" +
-          "<td><strong>" + formatBytes(a.total) + "</strong></td>" +
-          '<td class="bar-cell">' +
-            '<div class="ratio-bar">' +
-              '<div class="ratio-proxy" style="width:' + pShare.toFixed(1) + '%"></div>' +
-              '<div class="ratio-direct" style="width:' + dShare.toFixed(1) + '%"></div>' +
-            "</div>" +
-            '<div class="ratio-text">代理 ' + pShare.toFixed(0) + "% · 直连 " + dShare.toFixed(0) + "%</div>" +
-          "</td>" +
-        "</tr>"
-      );
-    }).join("");
+    if (state.view === "app") {
+      const filtered = apps.filter(function (a) {
+        if (q) {
+          const hitName = a.label.toLowerCase().indexOf(q) !== -1 || a.app.toLowerCase().indexOf(q) !== -1;
+          const hitDomain = a.domains.some(function (d) { return d.host.toLowerCase().indexOf(q) !== -1; });
+          if (!hitName && !hitDomain) return false;
+        }
+        if (state.filter === "proxy" && a.proxy <= 0) return false;
+        if (state.filter === "direct" && a.proxy > 0) return false;
+        return true;
+      });
+
+      filtered.sort(function (a, b) {
+        const mul = state.sortDir === "asc" ? 1 : -1;
+        if (state.sortKey === "name") return a.label.localeCompare(b.label, "zh-CN") * mul;
+        return ((a[state.sortKey] - b[state.sortKey]) || (b.total - a.total)) * mul;
+      });
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty">当前时间段或筛选条件下暂无流量记录</td></tr>';
+        return;
+      }
+
+      const htmlParts = [];
+      filtered.forEach(function (a, idx) {
+        const hasDomains = a.domains.length > 0;
+        const isExpanded = hasDomains && state.expandedApps.has(a.app);
+        const showRaw = a.label.toLowerCase() !== a.app.toLowerCase();
+        const caret = hasDomains ? (isExpanded ? "▾" : "▸") : "·";
+        const badge = hasDomains ? '<span class="domain-badge">' + a.domains.length + " 个域名</span>" : "";
+
+        htmlParts.push(
+          '<tr class="app-row' + (hasDomains ? " clickable" : "") + '" data-app="' + escapeHtml(a.app) + '">' +
+            '<td class="rank">' + (idx + 1) + "</td>" +
+            '<td class="app-cell" title="' + escapeHtml(a.label + " (" + a.app + ")") + '">' +
+              '<div class="app-line"><span class="caret">' + caret + '</span><span class="app-title">' + escapeHtml(a.label) + "</span>" + badge + "</div>" +
+              (showRaw ? '<span class="app-raw">' + escapeHtml(a.app) + "</span>" : "") +
+            "</td>" +
+            '<td><span class="proxy-text">' + formatBytes(a.proxy) + '</span><span class="sub-bytes">↓ ' + formatBytes(a.pDown) + " / ↑ " + formatBytes(a.pUp) + "</span></td>" +
+            '<td><span class="direct-text">' + formatBytes(a.direct) + '</span><span class="sub-bytes">↓ ' + formatBytes(a.dDown) + " / ↑ " + formatBytes(a.dUp) + "</span></td>" +
+            "<td><strong>" + formatBytes(a.total) + "</strong></td>" +
+            renderRatioCell(a.proxy, a.direct) +
+          "</tr>"
+        );
+
+        if (isExpanded) {
+          const domRowsHtml = a.domains.map(function (d) {
+            return (
+              "<tr>" +
+                '<td class="detail-host" title="' + escapeHtml(d.host) + '">' + escapeHtml(d.host) + "</td>" +
+                '<td><span class="proxy-text">' + formatBytes(d.proxy) + '</span><span class="sub-bytes">↓ ' + formatBytes(d.pDown) + " / ↑ " + formatBytes(d.pUp) + "</span></td>" +
+                '<td><span class="direct-text">' + formatBytes(d.direct) + '</span><span class="sub-bytes">↓ ' + formatBytes(d.dDown) + " / ↑ " + formatBytes(d.dUp) + "</span></td>" +
+                "<td><strong>" + formatBytes(d.total) + "</strong></td>" +
+                renderRatioCell(d.proxy, d.direct) +
+              "</tr>"
+            );
+          }).join("");
+
+          htmlParts.push(
+            '<tr class="detail-row"><td colspan="6"><div class="detail-box">' +
+              '<table class="detail-table"><thead><tr>' +
+                "<th>域名 / 目标 IP</th><th>代理流量</th><th>直连流量</th><th>总流量</th><th>占比</th>" +
+              "</tr></thead><tbody>" + domRowsHtml + "</tbody></table>" +
+            "</div></td></tr>"
+          );
+        }
+      });
+
+      tbody.innerHTML = htmlParts.join("");
+      tbody.querySelectorAll("tr.app-row.clickable").forEach(function (tr) {
+        tr.addEventListener("click", function () {
+          const appName = tr.getAttribute("data-app");
+          if (state.expandedApps.has(appName)) state.expandedApps.delete(appName);
+          else state.expandedApps.add(appName);
+          render();
+        });
+      });
+    } else {
+      const hosts = Array.from(hostMap.values()).map(function (h) {
+        h.proxy = h.pUp + h.pDown;
+        h.direct = h.dUp + h.dDown;
+        h.total = h.proxy + h.direct;
+        h.appLabels = Array.from(h.apps).map(function (a) { return getAppLabel(a, appMeta); });
+        h.appRaw = Array.from(h.apps);
+        return h;
+      });
+
+      const filteredHosts = hosts.filter(function (h) {
+        if (q) {
+          const hitHost = h.host.toLowerCase().indexOf(q) !== -1;
+          const hitApp = h.appLabels.some(function (l) { return l.toLowerCase().indexOf(q) !== -1; }) ||
+                         h.appRaw.some(function (r) { return r.toLowerCase().indexOf(q) !== -1; });
+          if (!hitHost && !hitApp) return false;
+        }
+        if (state.filter === "proxy" && h.proxy <= 0) return false;
+        if (state.filter === "direct" && h.proxy > 0) return false;
+        return true;
+      });
+
+      filteredHosts.sort(function (a, b) {
+        const mul = state.sortDir === "asc" ? 1 : -1;
+        if (state.sortKey === "name") return a.host.localeCompare(b.host) * mul;
+        return ((a[state.sortKey] - b[state.sortKey]) || (b.total - a.total)) * mul;
+      });
+
+      if (filteredHosts.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty">当前暂无域名记录（升级采集器后新产生的流量会自动记录域名）</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filteredHosts.map(function (h, idx) {
+        const appListText = h.appLabels.join("、");
+        return (
+          "<tr>" +
+            '<td class="rank">' + (idx + 1) + "</td>" +
+            '<td class="app-cell">' +
+              '<span class="host-title" title="' + escapeHtml(h.host) + '">' + escapeHtml(h.host) + "</span>" +
+              '<span class="host-apps" title="' + escapeHtml(appListText) + '">' + escapeHtml(appListText) + "</span>" +
+            "</td>" +
+            '<td><span class="proxy-text">' + formatBytes(h.proxy) + '</span><span class="sub-bytes">↓ ' + formatBytes(h.pDown) + " / ↑ " + formatBytes(h.pUp) + "</span></td>" +
+            '<td><span class="direct-text">' + formatBytes(h.direct) + '</span><span class="sub-bytes">↓ ' + formatBytes(h.dDown) + " / ↑ " + formatBytes(h.dUp) + "</span></td>" +
+            "<td><strong>" + formatBytes(h.total) + "</strong></td>" +
+            renderRatioCell(h.proxy, h.direct) +
+          "</tr>"
+        );
+      }).join("");
+    }
   }
 
   function reloadData() {
@@ -734,7 +1159,6 @@
     }
   }
 
-  // Event bindings
   document.getElementById("refreshBtn").addEventListener("click", reloadData);
   document.getElementById("autoRefreshChk").addEventListener("change", syncAutoRefresh);
 
@@ -743,6 +1167,15 @@
       document.querySelectorAll("#rangeTabs .tab").forEach(function (b) { b.classList.remove("active"); });
       btn.classList.add("active");
       state.range = btn.getAttribute("data-range");
+      render();
+    });
+  });
+
+  document.querySelectorAll("#viewSwitch .view-btn").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      document.querySelectorAll("#viewSwitch .view-btn").forEach(function (b) { b.classList.remove("active"); });
+      btn.classList.add("active");
+      state.view = btn.getAttribute("data-view");
       render();
     });
   });
@@ -768,7 +1201,7 @@
         state.sortDir = state.sortDir === "desc" ? "asc" : "desc";
       } else {
         state.sortKey = k;
-        state.sortDir = k === "app" ? "asc" : "desc";
+        state.sortDir = k === "name" ? "asc" : "desc";
       }
       render();
     });
