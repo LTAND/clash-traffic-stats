@@ -53,8 +53,15 @@ python collector.pyw --self-test       # 运行本地模拟接口自测
 | `start-and-open.bat` | 一键启动采集器并打开看板 |
 | `stop-collector.bat` | 安全停止采集器 |
 | `toggle-autostart.bat` | 开关 Windows 启动文件夹开机自启 |
+| `clash-verge-script.js` | Clash Verge Rev 全局扩展脚本模板（含隐私埋点拦截与国内常用软件直连规则，已脱敏） |
 | `.gitignore` | 排除数据库、导出数据、锁/PID 等个人运行文件 |
 | `AGENTS.md` | 仓库级 AI Agent 安全协作规范（严禁提交敏感信息） |
+
+## 附：国内软件直连全局扩展脚本
+
+仓库附带一份已脱敏的 Clash Verge Rev 2.x 全局扩展脚本模板 [`clash-verge-script.js`](./clash-verge-script.js)，内置常见国内聊天/办公、网盘/下载、远程控制、影音、游戏平台进程直连规则以及常见遥测埋点拦截（安全前置，不覆盖订阅原有规则）。
+
+**使用方法**：打开 Clash Verge Rev → 左侧 **订阅** → 右键 **全局扩展脚本** → **编辑文件** → 将 `clash-verge-script.js` 内容粘贴保存后，重新加载一次当前订阅即可生效。
 
 ## 安全与隐私规范
 
