@@ -18,6 +18,7 @@ function main(config, profileName) {
     'PROCESS-NAME,WXDrive.exe,DIRECT',              // 企业微信微盘同步
     'PROCESS-NAME,WeMailNode.exe,DIRECT',           // 企业微信邮件进程
     'PROCESS-NAME,DingTalk.exe,DIRECT',             // 钉钉
+    'PROCESS-NAME,dingpan_sync.exe,DIRECT',         // 钉钉网盘同步
     'PROCESS-NAME,Feishu.exe,DIRECT',               // 飞书
     'PROCESS-NAME,video_conference_sdk.exe,DIRECT', // 飞书音视频会议独立进程（防开会走代理卡顿）
     'PROCESS-NAME,WeMeetApp.exe,DIRECT',            // 腾讯会议（避免走代理导致语音/视频卡顿）
@@ -37,6 +38,14 @@ function main(config, profileName) {
     'PROCESS-NAME,Doubao_browser_proxy.exe,DIRECT', // 豆包内置浏览器组件
     'PROCESS-NAME,ttdaemon.exe,DIRECT',             // 豆包后台守护进程
     'PROCESS-NAME,ima.copilot.exe,DIRECT',          // 腾讯 ima 知识库
+    'PROCESS-NAME,Kimi.exe,DIRECT',                 // Kimi 桌面端
+    'PROCESS-NAME,yuanbao.exe,DIRECT',              // 腾讯元宝桌面端
+    'PROCESS-NAME,YoudaoNote.exe,DIRECT',           // 有道云笔记
+    'PROCESS-NAME,Yuque.exe,DIRECT',                // 语雀桌面端
+    'PROCESS-NAME,Wiz.exe,DIRECT',                  // 为知笔记
+    'PROCESS-NAME,JianyingPro.exe,DIRECT',          // 剪映专业版
+    'PROCESS-NAME,Pixso.exe,DIRECT',                // Pixso 协同设计
+    'PROCESS-NAME,Qoder CN.exe,DIRECT',             // 阿里 Qoder 国内版
 
     // ================= 网盘与下载（最省代理流量） =================
     'PROCESS-NAME,aDrive.exe,DIRECT',               // 阿里云盘
@@ -48,6 +57,14 @@ function main(config, profileName) {
     'PROCESS-NAME,ThunderPlatform.exe,DIRECT',      // 迅雷平台核心
     'PROCESS-NAME,DownloadSDKServer.exe,DIRECT',    // 迅雷真实下载引擎（必加）
     'PROCESS-NAME,aria2c.exe,DIRECT',               // aria2 下载器（若常下 GitHub 资源建议删掉此行）
+    'PROCESS-NAME,123pan.exe,DIRECT',               // 123 云盘
+    'PROCESS-NAME,115Chrome.exe,DIRECT',            // 115 网盘
+    'PROCESS-NAME,UCCloudDrive.exe,DIRECT',         // UC 网盘
+    'PROCESS-NAME,eCloud.exe,DIRECT',               // 天翼云盘
+    'PROCESS-NAME,qBittorrent.exe,DIRECT',          // qBittorrent（BT/PT 下载防封号）
+    'PROCESS-NAME,BitComet.exe,DIRECT',             // 比特彗星（BT/PT 下载）
+    'PROCESS-NAME,Motrix.exe,DIRECT',               // Motrix 下载器
+    'PROCESS-NAME,uTorrent.exe,DIRECT',             // uTorrent（BT/PT 下载）
 
     // ================= 远程控制、局域网与系统安全工具 =================
     'PROCESS-NAME,AweSun.exe,DIRECT',               // 向日葵远程控制（新版主程序）
@@ -63,12 +80,25 @@ function main(config, profileName) {
     'PROCESS-NAME,localsend_app.exe,DIRECT',        // LocalSend 局域网互传
     'PROCESS-NAME,snapshake-desktop.exe,DIRECT',    // SnapShake 局域网互传
     'PROCESS-NAME,XiaomiPcManager.exe,DIRECT',      // 小米电脑管家
+    'PROCESS-NAME,MiService.exe,DIRECT',            // 小米电脑服务
+    'PROCESS-NAME,micont_service.exe,DIRECT',       // 小米互联互通服务
+    'PROCESS-NAME,MAFSvr.exe,DIRECT',               // 小米管家埋点服务
+    'PROCESS-NAME,LenovoPcManagerService.exe,DIRECT', // 联想电脑管家服务
+    'PROCESS-NAME,LenovoAppupdate.exe,DIRECT',      // 联想应用更新
+    'PROCESS-NAME,LISFService.exe,DIRECT',          // 联想互联网软件框架服务
+    'PROCESS-NAME,LenovoInternetSoftwareFramework.exe,DIRECT', // 联想互联网软件框架
+    'PROCESS-NAME,Appvant.exe,DIRECT',              // 联想电脑管家模块 (Appvant)
+    'PROCESS-NAME,SLBAgent.exe,DIRECT',             // 联想电脑管家模块 (SLBAgent)
     'PROCESS-NAME,Lenovo.Modern.ImController.exe,DIRECT', // 联想系统接口基础服务
     'PROCESS-NAME,Lenovo.Modern.ImController.PluginHost.Device.exe,DIRECT', // 联想服务插件进程
     'PROCESS-NAME,HipsDaemon.exe,DIRECT',           // 火绒安全后台服务
     'PROCESS-NAME,HipsMain.exe,DIRECT',             // 火绒安全主界面
     'PROCESS-NAME,HipsTray.exe,DIRECT',             // 火绒安全托盘
+    'PROCESS-NAME,HRUpdate.exe,DIRECT',             // 火绒安全更新
     'PROCESS-NAME,wsctrlsvc.exe,DIRECT',            // 火绒联网控制/升级服务
+    'PROCESS-NAME,360Safe.exe,DIRECT',              // 360 安全卫士
+    'PROCESS-NAME,360Tray.exe,DIRECT',              // 360 安全卫士托盘
+    'PROCESS-NAME,QQPCTray.exe,DIRECT',             // 腾讯电脑管家托盘
     'PROCESS-NAME,HBuilderX.exe,DIRECT',            // HBuilderX
 
     // ================= 影音与音乐（防海外 IP 版权灰歌/锁区） =================
@@ -87,8 +117,16 @@ function main(config, profileName) {
     'PROCESS-NAME,QyKernel.exe,DIRECT',             // 爱奇艺 P2P 核心
     'PROCESS-NAME,YoukuDesktop.exe,DIRECT',         // 优酷
     'PROCESS-NAME,douyin.exe,DIRECT',               // 抖音桌面版
+    'PROCESS-NAME,MangoTV.exe,DIRECT',              // 芒果 TV
+    'PROCESS-NAME,HuyaClient.exe,DIRECT',           // 虎牙直播
+    'PROCESS-NAME,Douyu.exe,DIRECT',                // 斗鱼直播
+    'PROCESS-NAME,YY.exe,DIRECT',                   // YY 语音
+    'PROCESS-NAME,KOOK.exe,DIRECT',                 // KOOK 开黑啦
 
-    // ================= 国内游戏平台 / 加速器 =================
+    // ================= 金融 / 电商 / 国内游戏平台 =================
+    'PROCESS-NAME,hexin.exe,DIRECT',                // 同花顺
+    'PROCESS-NAME,eastmoney.exe,DIRECT',            // 东方财富
+    'PROCESS-NAME,AliWorkbench.exe,DIRECT',         // 千牛 / 阿里旺旺
     'PROCESS-NAME,5EClient.exe,DIRECT',             // 5E 对战平台
     'PROCESS-NAME,完美世界竞技平台.exe,DIRECT',      // 完美世界竞技平台
     'PROCESS-NAME,leigod.exe,DIRECT',               // 雷神加速器（避免与代理路由冲突）
@@ -97,6 +135,7 @@ function main(config, profileName) {
     'PROCESS-NAME,TenioDL.exe,DIRECT',              // 腾讯游戏下载器
     'PROCESS-NAME,SGuard64.exe,DIRECT',             // 腾讯 ACE 反作弊
     'PROCESS-NAME,HYP.exe,DIRECT',                  // 米哈游启动器
+    'PROCESS-NAME,FeverGames.exe,DIRECT',           // 网易发烧游戏
   ];
 
   if (!Array.isArray(config.rules)) {
