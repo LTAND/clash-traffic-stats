@@ -1,0 +1,11 @@
+# 运行时数据（含个人应用使用记录，禁止提交）
+traffic.db
+traffic.db-shm
+traffic.db-wal
+stats-data.js
+stats-data.js.tmp
+collector.lock
+collector.pid
+collector.stop
+__pycache__/
+*.pyc
