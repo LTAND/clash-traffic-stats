@@ -59,7 +59,7 @@ python collector.pyw --self-test       # 运行本地模拟接口自测
 
 ## 附：国内软件直连全局扩展脚本
 
-仓库附带一份已脱敏的 Clash Verge Rev 2.x 全局扩展脚本模板 [`clash-verge-script.js`](./clash-verge-script.js)，内置常见国内聊天/办公、网盘/下载、远程控制、影音、游戏平台进程直连规则以及常见遥测埋点拦截（安全前置，不覆盖订阅原有规则）。
+仓库附带一份已脱敏的 Clash Verge Rev 2.x 全局扩展脚本模板 [`clash-verge-script.js`](./clash-verge-script.js)，内置常见国内聊天/办公、网盘/下载、远程控制、影音、游戏平台进程直连规则、`GEOSITE,category-ads-all,REJECT` 全局去广告与埋点拦截，并会自动在原订阅 `GEOIP,CN` 前无侵入插入本地 `geosite.dat` 国内域名规则（`private`、`apple-cn`、`microsoft@cn`、`category-games@cn`、`cn`），自动去重且不覆盖订阅原有海外策略组。
 
 **使用方法**：打开 Clash Verge Rev → 左侧 **订阅** → 右键 **全局扩展脚本** → **编辑文件** → 将 `clash-verge-script.js` 内容粘贴保存后，重新加载一次当前订阅即可生效。
 

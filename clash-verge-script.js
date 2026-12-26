@@ -2,7 +2,10 @@
 
 function main(config, profileName) {
   const directRules = [
-    // ================= 隐私埋点拦截 =================
+    // ================= 隐私埋点与全局去广告 =================
+    // 若个别正常链接被广告规则误杀，可在下面取消注释并添加域名放行：
+    // 'DOMAIN-SUFFIX,example.com,DIRECT',
+    'GEOSITE,category-ads-all,REJECT',              // 全局去广告与埋点拦截（注释此行可关闭）
     'DOMAIN,tracking.miui.com,REJECT',              // 小米电脑管家遥测埋点上报
 
     // ================= 国内常用域名直连 =================
@@ -138,10 +141,51 @@ function main(config, profileName) {
     'PROCESS-NAME,FeverGames.exe,DIRECT',           // 网易发烧游戏
   ];
 
-  if (!Array.isArray(config.rules)) {
-    config.rules = [];
+  // ================= 本地 geosite.dat 国内域名兜底 =================
+  // 自动插入到原订阅 GEOIP,CN（或 MATCH）之前，保留订阅原有海外策略组且不重复添加
+  const geoSiteDirectRules = [
+    'GEOSITE,private,DIRECT',                       // 局域网 / 私有域名
+    'GEOSITE,apple-cn,DIRECT',                      // 苹果国内 CDN
+    'GEOSITE,microsoft@cn,DIRECT',                  // 微软国内 CDN
+    'GEOSITE,category-games@cn,DIRECT',             // 国内游戏与 Steam 国区下载
+    'GEOSITE,cn,DIRECT',                            // 完整中国大陆域名库（11 万+ 条）
+  ];
+
+  const baseRules = Array.isArray(config.rules) ? config.rules.slice() : [];
+  const existingSet = new Set(baseRules.map((r) => String(r).trim().toLowerCase()));
+
+  const topToAdd = [];
+  for (const r of directRules) {
+    const key = r.trim().toLowerCase();
+    if (!existingSet.has(key)) {
+      topToAdd.push(r);
+      existingSet.add(key);
+    }
   }
-  config.rules = directRules.concat(config.rules);
+
+  const geoToAdd = [];
+  for (const r of geoSiteDirectRules) {
+    const key = r.trim().toLowerCase();
+    if (!existingSet.has(key)) {
+      geoToAdd.push(r);
+      existingSet.add(key);
+    }
+  }
+
+  let mergedBase = baseRules;
+  if (geoToAdd.length > 0) {
+    let insertIdx = baseRules.findIndex((r) => /^\s*GEOIP\s*,\s*CN\b/i.test(String(r)));
+    if (insertIdx === -1) {
+      insertIdx = baseRules.findIndex((r) => /^\s*MATCH\s*,/i.test(String(r)));
+    }
+    if (insertIdx === -1) {
+      mergedBase = baseRules.concat(geoToAdd);
+    } else {
+      mergedBase = baseRules.slice(0, insertIdx).concat(geoToAdd, baseRules.slice(insertIdx));
+    }
+  }
+
+  config.rules = topToAdd.concat(mergedBase);
 
   return config;
 }
