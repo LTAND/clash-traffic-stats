@@ -8,6 +8,7 @@
 param(
     [switch]$SkipTests,
     [switch]$SkipInstaller,
+    [switch]$RequireInstaller,
     [string]$OutDir = "dist-artifacts"
 )
 
@@ -54,6 +55,9 @@ if ($running) {
 # 2. Ensure precompiled GPUI DXBC shaders exist
 $shaderDir = Join-Path $desktopDir "target\gpui-shaders"
 if (-not (Test-Path (Join-Path $shaderDir "shaders.stamp")) -and -not (Get-ChildItem $shaderDir -Filter "*.cso" -ErrorAction SilentlyContinue)) {
+    Write-Host "Ensuring crate sources are fetched before shader compilation..."
+    cargo metadata --format-version 1 --manifest-path $cargoToml | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with exit code $LASTEXITCODE" }
     Write-Host "Compiling GPUI DXBC shaders..."
     python (Join-Path $desktopDir "scripts\compile_shaders.py")
     if ($LASTEXITCODE -ne 0) { throw "compile_shaders.py failed with exit code $LASTEXITCODE" }
@@ -127,18 +131,34 @@ try {
 }
 
 # 8. Optional NSIS Installer
-$makensis = Get-Command makensis.exe -ErrorAction SilentlyContinue
+$makensisPath = $null
+$makensisCmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+if ($makensisCmd) {
+    $makensisPath = $makensisCmd.Source
+} else {
+    foreach ($candidate in @(
+        "C:\Program Files (x86)\NSIS\makensis.exe",
+        "C:\Program Files\NSIS\makensis.exe"
+    )) {
+        if (Test-Path $candidate) {
+            $makensisPath = $candidate
+            break
+        }
+    }
+}
 if (-not $SkipInstaller) {
-    if ($makensis) {
-        Write-Host "Building bilingual NSIS installer..."
+    if ($makensisPath) {
+        Write-Host "Building bilingual NSIS installer ($makensisPath)..."
         $setupPath = Join-Path $artifactDir "ClashTrafficStats-v$version-windows-x64-setup.exe"
         $nsiPath = Join-Path $desktopDir "packaging\installer.nsi"
-        & $makensis.Source "/DSOURCE_EXE=$releaseExe" "/DOUTPUT_FILE=$setupPath" $nsiPath
+        & $makensisPath "/DSOURCE_EXE=$releaseExe" "/DOUTPUT_FILE=$setupPath" $nsiPath
         if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
         $setupInfo = Get-Item $setupPath
         if ($setupInfo.Length -lt 2MB -or $setupInfo.Length -gt 25MB) {
             throw "NSIS installer size $($setupInfo.Length) bytes outside expected [2MB, 25MB]"
         }
+    } elseif ($RequireInstaller) {
+        throw "makensis.exe not found but -RequireInstaller was specified."
     } else {
         Write-Warning "makensis.exe not found; skipping NSIS installer. Install NSIS or pass -SkipInstaller."
     }

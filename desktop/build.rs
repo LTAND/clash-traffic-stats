@@ -1,6 +1,43 @@
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+
+fn find_msvc_rc() -> PathBuf {
+    if Command::new("rc.exe")
+        .arg("/?")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+    {
+        return PathBuf::from("rc.exe");
+    }
+
+    for env_key in ["ProgramFiles(x86)", "ProgramFiles"] {
+        let Some(base) = env::var_os(env_key) else {
+            continue;
+        };
+        let bin_dir = PathBuf::from(base).join("Windows Kits").join("10").join("bin");
+        let Ok(entries) = fs::read_dir(&bin_dir) else {
+            continue;
+        };
+        let mut versions: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with("10."))
+            .collect();
+        versions.sort_by(|a, b| b.cmp(a));
+        for ver in versions {
+            let candidate = bin_dir.join(ver).join("x64").join("rc.exe");
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+    }
+
+    PathBuf::from("llvm-rc")
+}
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.rc");
@@ -20,23 +57,16 @@ fn main() {
 
     if target_env == "msvc" {
         let out_res = out_dir.join("app.res");
-        let status = Command::new("rc.exe")
+        let rc_bin = find_msvc_rc();
+        let status = Command::new(&rc_bin)
             .current_dir(&assets_dir)
             .args(["/nologo", "/fo"])
             .arg(&out_res)
             .arg(&rc_path)
             .status()
-            .or_else(|_| {
-                Command::new("llvm-rc")
-                    .current_dir(&assets_dir)
-                    .arg("/fo")
-                    .arg(&out_res)
-                    .arg(&rc_path)
-                    .status()
-            })
-            .expect("failed to invoke rc.exe or llvm-rc to compile assets/app.rc");
+            .unwrap_or_else(|e| panic!("failed to invoke {} to compile assets/app.rc: {e}", rc_bin.display()));
         if !status.success() {
-            panic!("resource compiler failed with exit status {status}");
+            panic!("resource compiler {} failed with exit status {status}", rc_bin.display());
         }
         println!(
             "cargo:rustc-link-arg-bin=clash-traffic-stats-desktop={}",
