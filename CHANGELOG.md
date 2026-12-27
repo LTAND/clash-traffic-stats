@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+
+## [0.5.0] - 2026-12-27
+
+### Added / 新增
+- On-demand **Check for Updates** in the Usage Guide (`WinHTTP`, zero background network calls, strict SemVer comparison, explicit error reporting, and direct jump to GitHub Releases download page). / 使用指南新增按需「检查更新」（基于 Windows 原生 WinHTTP，零后台联网，严格 SemVer 校验与显式错误提示，支持一键跳转 GitHub 下载页）。
+- In-app **Report Issue** & **Copy Sanitized Diagnostics** buttons in the Usage Guide (strict GitHub URL allowlist; copies only app version, run mode, OS/arch, and collector phase with zero local paths or traffic privacy). / 使用指南新增「反馈问题」与「复制脱敏诊断信息」（严格仓库 URL 白名单校验，诊断信息不含路径与流量隐私）。
+
+### Changed / 优化
+- Optimized Windows CI & Release GitHub Actions workflows (eliminated cache poisoning via `cache-on-failure: false`, cached precompiled GPUI DXBC shaders with deterministic mtime pinning, fast-pathed preinstalled Rust toolchain & `lld-link`, cached NSIS, and consolidated Release into a single fail-fast Windows job). / 深度优化 Windows CI 与发版流水线（关闭失败写缓存防止残缺缓存中毒、独立缓存 GPUI 着色器并固定时间戳避免级联重编、复用预装 Rust 工具链与 `lld-link` 加速链接、缓存 NSIS 并合并发版为单 Job）。
+
+### Fixed / 修复
+- Updated tick check to `is_multiple_of(3)` for Rust 1.100+ Clippy compatibility. / 适配 Rust 1.100+ Clippy 的 `is_multiple_of` 规范。
+
 ## [0.1.0] - 2026-12-27
 
 ### Added / 新增
