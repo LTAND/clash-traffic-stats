@@ -1,73 +1,79 @@
-# clash-traffic-stats
+<p align="center">
+  <img src="assets/brand/logo.svg" width="80" height="80" alt="Clash Traffic Stats Logo" />
+</p>
 
-极简本地 Clash Verge Rev (Mihomo) 按应用与域名流量统计工具：**零第三方依赖、零监听端口、数据仅保存在本地**。
+<h1 align="center">Clash 应用与域名流量统计 (Clash Traffic Stats)</h1>
+
+<p align="center">
+  轻量级原生 Windows 桌面客户端（Rust + 长桥 <code>gpui-kit</code> + 内置 SQLite WAL）<br/>
+  实时统计日 / 周 / 月应用与域名代理、直连流量，一键复制 Clash 分流规则。
+</p>
+
+<p align="center">
+  <strong>简体中文</strong> · <a href="README_EN.md">English</a> · <a href="docs/RELEASE.md">发布与打包规范</a> · <a href="CHANGELOG.md">更新日志</a>
+</p>
+
+---
 
 ## 核心特性
 
-- **极简与高性能**：纯 Python 3.10 标准库静默采集（`pythonw.exe` 无黑框），不安装任何 `pip`/`npm` 依赖；单文件纯原生 HTML 看板，直接双击 `file://` 秒开。
-- **日 / 周 / 月持久化统计**：每 15 秒批量写入本地 SQLite（WAL 模式），支持 **今日 / 本周 / 近 7 天 / 本月 / 近 30 天 / 全部** 时间范围与每日代理/直连堆叠趋势图。
-- **应用中文名自动识别**：内置 80+ 常见应用中文名映射；未收录程序自动通过 Windows `version.dll` 读取 `.exe` 的 PE 描述信息（`FileDescription` / `ProductName`）并缓存至本地 `app_meta` 表，主行显示中文名、副行保留进程名。
-- **域名与 IP 明细追踪**：按「日期 + 进程名 + 域名/目标 IP」统计代理与直连字节数（自动过滤 `REJECT` 广告拦截流量），导出时每个应用每天保留近 90 天 Top 30 域名/IP。
-- **双视图与检索**：支持 **按应用 / 按域名** 切换；在应用视图点击任意行可展开该应用的域名/IP 明细；搜索框同时匹配中文名、进程名和域名；支持按代理/直连筛选与排序。
-- **安全设计**：自身不监听任何端口、不联网；仅允许连接本机回环地址（`127.0.0.1` / `localhost` / `::1`）；自动读取 Clash Verge Rev 配置中的端口与密钥并使用 Bearer 鉴权；遇到临时数据库锁时自动重试。
+- **原生极致性能**：Rust + Longbridge `gpui-kit 1.1.0` GPU 渲染，内置 `rusqlite`（SQLite WAL），**无需安装 Python 或浏览器环境**。
+- **双通道颜色语义**：**蓝色** = 消耗机场套餐的代理流量，**绿色** = 国内免流直连流量；第 3 张 KPI 卡片集成实时交互 `PieChart` 环形图与蓝绿圆点图例。
+- **变高虚拟滚动表格**：主行 `50px` 舒展排版，展开域名子行 `32px` 紧凑树形细线无缝贯通；支持 **全部展开 / 全部收起**、表头排序、关键字搜索、代理/直连筛选。
+- **一键复制 Clash 规则**：快速生成 `PROCESS-NAME` / `DOMAIN` / `IP-CIDR` 直连或拦截规则。
+- **中英双语 & 深浅色主题**：标题栏一键切换 **`中文 / EN`**（同步实时更新系统托盘菜单与提示文字）与深浅色主题，偏好持久化至 `settings.json`。
+- **内置使用指南**：点击标题栏「指南」打开侧边栏，查看快速上手、图例说明、当前探测 API 地址、便携/安装模式与一键复制数据库路径。
+- **严格隐私与安全**：100% 本地存储、零遥测、不上传云端；采集器强制仅允许本机回环地址（`127.0.0.1` / `localhost` / `::1`），自动跳过 `REJECT` 连接。
 
-## 环境要求
+---
 
-- **操作系统**：Windows 10 / 11（使用了 `msvcrt` 文件锁、`.bat` 启动脚本及 Windows `version.dll`）。
-- **Python**：Python 3.10 及以上，且 `python`、`pythonw` 已加入系统 `PATH`。
-- **Clash 客户端**：Clash Verge Rev（Mihomo 内核），需开启 **外部控制**（仅本机回环地址），且使用 TUN 模式或系统代理以返回进程名。
+## 快速使用
 
-## 快速开始
+### 1. 开启 Clash Verge 外部控制
+打开 **Clash Verge → 设置 → 外部控制**，确认已开启并保存（默认 `127.0.0.1:9097`）。客户端启动后会自动解析配置并每 2 秒轮询采集（无需手动填写密钥）。
 
-1. 克隆仓库并进入目录：
+### 2. 两种运行模式
+- **便携模式（Portable ZIP）**：解压即用，目录内包含 `.portable` 标记，数据库与设置保存在程序同目录（`./traffic.db`、`./settings.json`）。
+- **安装模式（NSIS Setup）**：免提权安装到 `%LOCALAPPDATA%\Programs\ClashTrafficStats`，数据库与设置保存在 `%LOCALAPPDATA%\ClashTrafficStats\`，升级或卸载默认保留历史数据。
 
-   ```powershell
-   git clone https://github.com/LTAND/clash-traffic-stats.git
-   cd clash-traffic-stats
-   ```
+### 3. 常用操作
+- 点击窗口右上角 `×` 隐藏至系统托盘继续低功耗采集；右键托盘图标 → **退出** 彻底结束进程。
+- 点击标题栏 **自启** 开关可配置开机静默启动到托盘（`--minimized`）。
+- 命令行支持：`--minimized`、`--db <path>`、`--self-test`、`--quit`、`CLASH_STATS_DB` 环境变量。
 
-2. 在 Clash Verge Rev 中打开 **设置 → 外部控制**，开启本机监听（默认 `127.0.0.1:9097`，建议设置一个随机密钥并保存）。
-3. （可选）运行内置自测：
+---
 
-   ```powershell
-   python collector.pyw --self-test
-   ```
-
-4. 双击 **`start-and-open.bat`**，静默启动后台采集器并打开 **`dashboard.html`** 统计看板。
-
-## 常用命令
+## 开发者构建与打包
 
 ```powershell
-python collector.pyw --status          # 查看采集器运行状态、PID 与记录行数
-python collector.pyw --stop            # 安全停止采集器并落盘数据
-python collector.pyw --toggle-startup  # 开启或取消开机自启（启动文件夹快捷方式）
-python collector.pyw --self-test       # 运行本地模拟接口自测
+# 1. 重新生成品牌 Logo 与图标资源（仅依赖 Python 标准库）
+python desktop\scripts\generate_brand_assets.py
+
+# 2. 编译 GPUI DXBC 着色器（仅首次或升级 gpui 后需要）
+python desktop\scripts\compile_shaders.py
+
+# 3. 运行单元测试
+cargo test --manifest-path desktop\Cargo.toml
+
+# 4. 校验版本号与 CHANGELOG
+.\scripts\release.ps1 -Check
+
+# 5. 一键构建 + 测试 + 自检 + 生成便携 ZIP / NSIS 安装包 / SHA256SUMS.txt
+.\desktop\scripts\package_windows.ps1
 ```
 
-## 文件说明
+---
 
-| 文件 | 说明 |
-| :--- | :--- |
-| `collector.pyw` | 后台静默采集器（SQLite WAL 聚合 + PE 描述读取 + `stats-data.js` 原子导出） |
-| `dashboard.html` | 单文件静态可视化看板（明暗自适应、双视图、可展开域名明细、15 秒自动刷新） |
-| `start-and-open.bat` | 一键启动采集器并打开看板 |
-| `stop-collector.bat` | 安全停止采集器 |
-| `toggle-autostart.bat` | 开关 Windows 启动文件夹开机自启 |
-| `clash-verge-script.js` | Clash Verge Rev 全局扩展脚本模板（含隐私埋点拦截与国内常用软件直连规则，已脱敏） |
-| `.gitignore` | 排除数据库、导出数据、锁/PID 等个人运行文件 |
-| `AGENTS.md` | 仓库级 AI Agent 安全协作规范（严禁提交敏感信息） |
+## 目录结构
 
-## 附：国内软件直连全局扩展脚本
-
-仓库附带一份已脱敏的 Clash Verge Rev 2.x 全局扩展脚本模板 [`clash-verge-script.js`](./clash-verge-script.js)，内置常见国内聊天/办公、网盘/下载、远程控制、影音、游戏平台进程直连规则、`GEOSITE,category-ads-all,REJECT` 全局去广告与埋点拦截，并会自动在原订阅 `GEOIP,CN` 前无侵入插入本地 `geosite.dat` 国内域名规则（`private`、`apple-cn`、`microsoft@cn`、`category-games@cn`、`cn`），自动去重且不覆盖订阅原有海外策略组。
-
-**使用方法**：打开 Clash Verge Rev → 左侧 **订阅** → 右键 **全局扩展脚本** → **编辑文件** → 将 `clash-verge-script.js` 内容粘贴保存后，重新加载一次当前订阅即可生效。
-
-## 安全与隐私规范
-
-- 所有应用与域名流量统计均仅保存在本地 `traffic.db` 与 `stats-data.js`，不上传任何云端。
-- **严禁将以下内容提交或推送到 Git 仓库**：
-  - 本地运行数据与状态文件（`traffic.db`、`traffic.db-shm`、`traffic.db-wal`、`stats-data.js`、`stats-data.js.tmp`、`collector.lock`、`collector.pid`、`collector.stop`）
-  - 真实 API 密钥、Token、密码、代理订阅链接或节点配置
-  - 个人真实邮箱、个人访问记录或含本机用户名/安装目录的绝对路径
-- 协作与 AI Agent 请严格遵守 [AGENTS.md](./AGENTS.md) 中的脱敏与提交前扫描规则。
+```text
+assets/brand/            # 统一品牌 Logo (SVG / 256px PNG)
+desktop/                 # Rust + gpui-kit 原生桌面客户端
+  assets/                # 嵌入资源 (logo.svg / icon.ico / tray-32.rgba / app.rc)
+  packaging/installer.nsi# 双语免提权 NSIS 安装脚本
+  scripts/               # 资产生成、着色器编译、热重载与 Windows 打包脚本
+  src/                   # 核心采集、SQLite、i18n、设置与 UI 组件
+scripts/release.ps1      # 版本号同步与校验工具
+.github/workflows/       # GitHub Actions 自动构建发布工作流
+docs/RELEASE.md          # 发布与打包说明（中英双语）
+```

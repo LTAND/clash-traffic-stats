@@ -9,3 +9,7 @@ collector.pid
 collector.stop
 __pycache__/
 *.pyc
+desktop/target/
+*.pdb
+dist-artifacts/
+settings.json

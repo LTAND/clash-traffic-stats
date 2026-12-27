@@ -1,0 +1,494 @@
+use crate::db::TimeRange;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Lang {
+    #[default]
+    Zh,
+    En,
+}
+
+impl Lang {
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::Zh => "zh",
+            Lang::En => "en",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "zh" | "zh-cn" | "zh_cn" | "cn" => Some(Lang::Zh),
+            "en" | "en-us" | "en_us" => Some(Lang::En),
+            _ => None,
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Lang::Zh => Lang::En,
+            Lang::En => Lang::Zh,
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Lang::Zh => 0,
+            Lang::En => 1,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Lang::En,
+            _ => Lang::Zh,
+        }
+    }
+
+    pub fn texts(self) -> &'static UiTexts {
+        match self {
+            Lang::Zh => &ZH_TEXTS,
+            Lang::En => &EN_TEXTS,
+        }
+    }
+
+    pub fn range_label(self, range: TimeRange) -> &'static str {
+        match (self, range) {
+            (Lang::Zh, TimeRange::Today) => "今日",
+            (Lang::Zh, TimeRange::Week) => "本周",
+            (Lang::Zh, TimeRange::Last7Days) => "近 7 天",
+            (Lang::Zh, TimeRange::Month) => "本月",
+            (Lang::Zh, TimeRange::Last30Days) => "近 30 天",
+            (Lang::Zh, TimeRange::All) => "全部",
+            (Lang::En, TimeRange::Today) => "Today",
+            (Lang::En, TimeRange::Week) => "This Week",
+            (Lang::En, TimeRange::Last7Days) => "7 Days",
+            (Lang::En, TimeRange::Month) => "This Month",
+            (Lang::En, TimeRange::Last30Days) => "30 Days",
+            (Lang::En, TimeRange::All) => "All",
+        }
+    }
+
+    pub fn format_connections(self, count: usize) -> String {
+        match self {
+            Lang::Zh => format!("采集中 · {count} 连接"),
+            Lang::En => format!("Live · {count} conns"),
+        }
+    }
+
+    pub fn format_waiting_api(self, controller: &str) -> String {
+        match self {
+            Lang::Zh => format!("等待 API ({controller})"),
+            Lang::En => format!("Waiting API ({controller})"),
+        }
+    }
+
+    pub fn format_waiting_api_banner(self, controller: &str, detail: &str) -> String {
+        match self {
+            Lang::Zh => {
+                if detail.is_empty() {
+                    format!("请在 Clash Verge → 设置 → 外部控制 中开启并保存 ({controller})，程序会自动重连。")
+                } else {
+                    format!("请在 Clash Verge → 设置 → 外部控制 中开启并保存 ({controller})，程序会自动重连。 [{detail}]")
+                }
+            }
+            Lang::En => {
+                if detail.is_empty() {
+                    format!("Enable External Controller in Clash Verge → Settings ({controller}). Reconnecting automatically.")
+                } else {
+                    format!("Enable External Controller in Clash Verge → Settings ({controller}). Reconnecting automatically. [{detail}]")
+                }
+            }
+        }
+    }
+
+    pub fn format_security_blocked(self, controller: &str) -> String {
+        match self {
+            Lang::Zh => format!("安全拦截 ({controller})"),
+            Lang::En => format!("Blocked ({controller})"),
+        }
+    }
+
+    pub fn format_top_proxy_app(self, app: Option<&str>, bytes_text: &str) -> String {
+        match (self, app) {
+            (Lang::Zh, Some(name)) => format!("Top 1 代理: {name} ({bytes_text})"),
+            (Lang::Zh, None) => "Top 1 代理: -".to_string(),
+            (Lang::En, Some(name)) => format!("Top proxy: {name} ({bytes_text})"),
+            (Lang::En, None) => "Top proxy: -".to_string(),
+        }
+    }
+
+    pub fn format_trend_subtitle(
+        self,
+        day: &str,
+        proxy: &str,
+        direct: &str,
+        total: &str,
+    ) -> String {
+        match self {
+            Lang::Zh => format!("{day} · 代理 {proxy} · 直连 {direct} · 总计 {total}"),
+            Lang::En => format!("{day} · Proxy {proxy} · Direct {direct} · Total {total}"),
+        }
+    }
+
+    pub fn format_range_summary(self, range_label: &str, proxy: &str, direct: &str) -> String {
+        match self {
+            Lang::Zh => format!("{range_label}合计 · 代理 {proxy} · 直连 {direct}"),
+            Lang::En => format!("{range_label} total · Proxy {proxy} · Direct {direct}"),
+        }
+    }
+
+    pub fn format_drill_scope(self, day: &str) -> String {
+        match self {
+            Lang::Zh => format!("当前仅展示 {day} 单日排名"),
+            Lang::En => format!("Showing {day} only"),
+        }
+    }
+
+    pub fn format_clear_drill(self, range_label: &str) -> String {
+        match self {
+            Lang::Zh => format!("取消筛选 · 返回{range_label}"),
+            Lang::En => format!("Clear · Back to {range_label}"),
+        }
+    }
+
+    pub fn format_domain_count(self, count: usize) -> String {
+        match self {
+            Lang::Zh => format!("{count} 域名"),
+            Lang::En => {
+                if count == 1 {
+                    "1 domain".to_string()
+                } else {
+                    format!("{count} domains")
+                }
+            }
+        }
+    }
+
+    pub fn format_ratio_proxy(self, pct: f32) -> String {
+        match self {
+            Lang::Zh => format!("代理 {pct:.0}%"),
+            Lang::En => format!("Proxy {pct:.0}%"),
+        }
+    }
+
+    pub fn format_copied(self, rule: &str) -> String {
+        match self {
+            Lang::Zh => format!("已复制: {rule}"),
+            Lang::En => format!("Copied: {rule}"),
+        }
+    }
+
+    pub fn format_footer_counts(self, apps: usize, domains: usize) -> String {
+        match self {
+            Lang::Zh => format!("当前视图: 共 {apps} 个应用 · {domains} 个域名"),
+            Lang::En => format!("View: {apps} apps · {domains} domains"),
+        }
+    }
+
+    pub fn format_tray_tooltip(self, proxy: &str, direct: &str) -> String {
+        match self {
+            Lang::Zh => format!("Clash 流量统计 | 今日代理 {proxy} · 直连 {direct}"),
+            Lang::En => format!("Clash Traffic Stats | Today Proxy {proxy} · Direct {direct}"),
+        }
+    }
+}
+
+pub struct UiTexts {
+    pub app_title: &'static str,
+    pub status_starting: &'static str,
+    pub status_auth_failed: &'static str,
+    pub status_db_error: &'static str,
+    pub guide_btn: &'static str,
+    pub guide_tooltip: &'static str,
+    pub lang_btn: &'static str,
+    pub lang_tooltip: &'static str,
+    pub autostart_label: &'static str,
+    pub autostart_tooltip: &'static str,
+    pub autostart_enabled_toast: &'static str,
+    pub autostart_disabled_toast: &'static str,
+    pub autostart_failed_prefix: &'static str,
+    pub refresh_tooltip: &'static str,
+    pub refresh_toast: &'static str,
+    pub theme_to_light: &'static str,
+    pub theme_to_dark: &'static str,
+    pub date_range_prefix: &'static str,
+    pub drilled_day_prefix: &'static str,
+    pub db_read_error_prefix: &'static str,
+    pub db_open_error_prefix: &'static str,
+
+    pub kpi_proxy_title: &'static str,
+    pub kpi_direct_title: &'static str,
+    pub kpi_total_title: &'static str,
+    pub kpi_apps_title: &'static str,
+    pub proxy_short: &'static str,
+    pub direct_short: &'static str,
+    pub no_traffic: &'static str,
+
+    pub trend_title: &'static str,
+    pub trend_title_90d: &'static str,
+    pub trend_no_data: &'static str,
+    pub trend_expand: &'static str,
+    pub trend_collapse: &'static str,
+
+    pub tab_apps: &'static str,
+    pub tab_domains: &'static str,
+    pub expand_all: &'static str,
+    pub collapse_all: &'static str,
+    pub expand_all_tooltip: &'static str,
+    pub collapse_all_tooltip: &'static str,
+    pub hint_app: &'static str,
+    pub hint_domain: &'static str,
+    pub search_placeholder: &'static str,
+    pub filter_all: &'static str,
+    pub filter_proxy: &'static str,
+    pub filter_direct: &'static str,
+    pub col_app: &'static str,
+    pub col_domain: &'static str,
+    pub col_proxy: &'static str,
+    pub col_direct: &'static str,
+    pub col_total: &'static str,
+    pub col_ratio: &'static str,
+    pub col_actions: &'static str,
+    pub btn_direct_rule: &'static str,
+    pub btn_direct: &'static str,
+    pub btn_reject: &'static str,
+    pub tooltip_copy_app_direct: &'static str,
+    pub tooltip_copy_host_direct: &'static str,
+    pub tooltip_copy_host_reject: &'static str,
+    pub empty_apps: &'static str,
+    pub empty_domains: &'static str,
+
+    pub footer_privacy: &'static str,
+    pub last_synced: &'static str,
+
+    pub tray_show: &'static str,
+    pub tray_autostart: &'static str,
+    pub tray_quit: &'static str,
+
+    pub guide_title: &'static str,
+    pub guide_mode_portable: &'static str,
+    pub guide_mode_installed: &'static str,
+    pub guide_s1_title: &'static str,
+    pub guide_s1_body: &'static str,
+    pub guide_s1_controller_label: &'static str,
+    pub guide_s2_title: &'static str,
+    pub guide_s2_body: &'static str,
+    pub guide_s3_title: &'static str,
+    pub guide_s3_body: &'static str,
+    pub guide_s4_title: &'static str,
+    pub guide_s4_body: &'static str,
+    pub guide_copy_db_path: &'static str,
+    pub guide_s5_title: &'static str,
+    pub guide_s5_body: &'static str,
+}
+
+static ZH_TEXTS: UiTexts = UiTexts {
+    app_title: "Clash 应用与域名流量统计",
+    status_starting: "连接中...",
+    status_auth_failed: "鉴权失败 (401/403)",
+    status_db_error: "数据库异常",
+    guide_btn: "指南",
+    guide_tooltip: "打开使用指南",
+    lang_btn: "EN",
+    lang_tooltip: "Switch to English",
+    autostart_label: "自启",
+    autostart_tooltip: "开机静默启动到系统托盘",
+    autostart_enabled_toast: "已开启开机自启（静默启动到系统托盘）",
+    autostart_disabled_toast: "已关闭开机自启",
+    autostart_failed_prefix: "设置自启失败",
+    refresh_tooltip: "立即刷盘并刷新数据",
+    refresh_toast: "已刷新最新流量数据",
+    theme_to_light: "切换浅色模式",
+    theme_to_dark: "切换深色模式",
+    date_range_prefix: "统计区间",
+    drilled_day_prefix: "已下钻",
+    db_read_error_prefix: "读取流量数据失败",
+    db_open_error_prefix: "无法以只读方式打开数据库",
+
+    kpi_proxy_title: "代理流量（消耗机场套餐）",
+    kpi_direct_title: "直连流量（国内免流直连）",
+    kpi_total_title: "总计流量 & 代理占比",
+    kpi_apps_title: "活跃应用数",
+    proxy_short: "代理",
+    direct_short: "直连",
+    no_traffic: "暂无流量",
+
+    trend_title: "每日流量趋势",
+    trend_title_90d: "每日流量趋势（近 90 天）",
+    trend_no_data: "暂无数据",
+    trend_expand: "展开",
+    trend_collapse: "收起",
+
+    tab_apps: "按应用",
+    tab_domains: "按域名",
+    expand_all: "全部展开",
+    collapse_all: "全部收起",
+    expand_all_tooltip: "展开当前列表全部应用的域名明细",
+    collapse_all_tooltip: "收起所有已展开的应用域名明细",
+    hint_app: "点击应用行展开域名明细 · 点击表头排序",
+    hint_domain: "虚拟滚动全量域名聚合 · 点击表头排序",
+    search_placeholder: "搜索中文名 / 进程名 / 域名",
+    filter_all: "全部",
+    filter_proxy: "走过代理",
+    filter_direct: "纯直连",
+    col_app: "应用名",
+    col_domain: "域名 / IP",
+    col_proxy: "代理流量",
+    col_direct: "直连流量",
+    col_total: "总流量",
+    col_ratio: "占比",
+    col_actions: "规则快捷复制",
+    btn_direct_rule: "直连规则",
+    btn_direct: "直连",
+    btn_reject: "拦截",
+    tooltip_copy_app_direct: "复制 Clash 进程直连规则",
+    tooltip_copy_host_direct: "复制域名直连规则",
+    tooltip_copy_host_reject: "复制域名拦截规则",
+    empty_apps: "当前筛选条件下暂无应用流量记录",
+    empty_domains: "当前筛选条件下暂无域名流量记录",
+
+    footer_privacy: "本地 SQLite WAL · 仅本机回环采集 · 不上传云端",
+    last_synced: "最近采集",
+
+    tray_show: "打开流量看板",
+    tray_autostart: "开机自启",
+    tray_quit: "退出",
+
+    guide_title: "使用指南",
+    guide_mode_portable: "便携模式 (.portable)",
+    guide_mode_installed: "安装模式 (%LOCALAPPDATA%)",
+    guide_s1_title: "1. 快速开始与 Clash Verge 连接",
+    guide_s1_body: "本客户端会自动读取 Clash Verge 的外部控制地址与密钥（默认 127.0.0.1:9097），无需额外安装 Python。若右上角状态提示“等待 API”，请在 Clash Verge → 设置 → 外部控制 中开启并保存。",
+    guide_s1_controller_label: "当前探测地址",
+    guide_s2_title: "2. 图例颜色与常用操作",
+    guide_s2_body: "蓝色代表消耗机场套餐的代理流量，绿色代表免流直连流量。点击应用行可展开/收起域名明细；使用「全部展开 / 全部收起」可一键切换；点击表头列可按名称、代理、直连或总流量升降序排列。",
+    guide_s3_title: "3. 一键生成 Clash 分流规则",
+    guide_s3_body: "发现国内软件误走代理或异常偷连域名时，点击行右侧「直连规则 / 直连 / 拦截」即可复制标准 Clash 规则（PROCESS-NAME / DOMAIN / IP-CIDR），粘贴到 Clash Verge 全局扩展脚本或覆写规则中即可生效。",
+    guide_s4_title: "4. 托盘常驻、自启与数据存储",
+    guide_s4_body: "点击窗口关闭按钮会隐藏至系统托盘继续后台低功耗采集；如需彻底退出，请在托盘图标右键菜单点击「退出」。数据库与语言设置默认存放在下方目录，升级安装不会覆盖历史数据。",
+    guide_copy_db_path: "复制数据库路径",
+    guide_s5_title: "5. 本地隐私与安全边界",
+    guide_s5_body: "所有流量统计均存储在本地 SQLite WAL 数据库中，零遥测、不上传任何云端；采集器强制仅允许访问本机回环地址（127.0.0.1 / localhost / ::1），并主动跳过 REJECT 拦截连接。",
+};
+
+static EN_TEXTS: UiTexts = UiTexts {
+    app_title: "Clash Traffic Stats",
+    status_starting: "Connecting...",
+    status_auth_failed: "Auth failed (401/403)",
+    status_db_error: "Database error",
+    guide_btn: "Guide",
+    guide_tooltip: "Open Usage Guide",
+    lang_btn: "中文",
+    lang_tooltip: "切换为中文",
+    autostart_label: "Autostart",
+    autostart_tooltip: "Start silently to system tray at login",
+    autostart_enabled_toast: "Autostart enabled (starts silently to tray)",
+    autostart_disabled_toast: "Autostart disabled",
+    autostart_failed_prefix: "Failed to toggle autostart",
+    refresh_tooltip: "Flush DB & refresh now",
+    refresh_toast: "Traffic data refreshed",
+    theme_to_light: "Switch to light mode",
+    theme_to_dark: "Switch to dark mode",
+    date_range_prefix: "Range",
+    drilled_day_prefix: "Drilled",
+    db_read_error_prefix: "Failed to read traffic data",
+    db_open_error_prefix: "Cannot open database read-only",
+
+    kpi_proxy_title: "Proxy Traffic (Plan Quota)",
+    kpi_direct_title: "Direct Traffic (Bypass)",
+    kpi_total_title: "Total Traffic & Split",
+    kpi_apps_title: "Active Apps",
+    proxy_short: "Proxy",
+    direct_short: "Direct",
+    no_traffic: "No traffic",
+
+    trend_title: "Daily Traffic Trend",
+    trend_title_90d: "Daily Traffic Trend (Last 90d)",
+    trend_no_data: "No data",
+    trend_expand: "Expand",
+    trend_collapse: "Collapse",
+
+    tab_apps: "Apps",
+    tab_domains: "Domains",
+    expand_all: "Expand All",
+    collapse_all: "Collapse All",
+    expand_all_tooltip: "Expand domain breakdowns for all visible apps",
+    collapse_all_tooltip: "Collapse all expanded domain breakdowns",
+    hint_app: "Click an app row to expand domains · Click headers to sort",
+    hint_domain: "Virtualized global domain list · Click headers to sort",
+    search_placeholder: "Search app / process / domain",
+    filter_all: "All",
+    filter_proxy: "Proxy",
+    filter_direct: "Direct",
+    col_app: "Application",
+    col_domain: "Domain / IP",
+    col_proxy: "Proxy",
+    col_direct: "Direct",
+    col_total: "Total",
+    col_ratio: "Share",
+    col_actions: "Quick Rules",
+    btn_direct_rule: "Direct Rule",
+    btn_direct: "Direct",
+    btn_reject: "Reject",
+    tooltip_copy_app_direct: "Copy Clash PROCESS-NAME DIRECT rule",
+    tooltip_copy_host_direct: "Copy domain/IP DIRECT rule",
+    tooltip_copy_host_reject: "Copy domain/IP REJECT rule",
+    empty_apps: "No application traffic matches the current filter",
+    empty_domains: "No domain traffic matches the current filter",
+
+    footer_privacy: "Local SQLite WAL · Loopback only · No cloud upload",
+    last_synced: "Synced",
+
+    tray_show: "Open Dashboard",
+    tray_autostart: "Start at Login",
+    tray_quit: "Quit",
+
+    guide_title: "Usage Guide",
+    guide_mode_portable: "Portable (.portable)",
+    guide_mode_installed: "Installed (%LOCALAPPDATA%)",
+    guide_s1_title: "1. Quick Start & Clash Verge Setup",
+    guide_s1_body: "This desktop client auto-reads Clash Verge's external controller and secret (default 127.0.0.1:9097) with no Python required. If status shows Waiting API, enable External Controller in Clash Verge → Settings and save.",
+    guide_s1_controller_label: "Detected controller",
+    guide_s2_title: "2. Color Legend & Interactions",
+    guide_s2_body: "Blue represents Proxy traffic (uses your proxy plan); Green represents Direct traffic (bypasses proxy). Click any app row to toggle domain details, use Expand All / Collapse All for bulk toggling, and click column headers to sort.",
+    guide_s3_title: "3. One-Click Clash Routing Rules",
+    guide_s3_body: "When an app or domain is routed incorrectly, click Direct Rule / Direct / Reject on the right to copy standard Clash rules (PROCESS-NAME / DOMAIN / IP-CIDR) and paste them into Clash Verge overrides or scripts.",
+    guide_s4_title: "4. System Tray, Autostart & Storage",
+    guide_s4_body: "Closing the window keeps the lightweight collector running in the system tray. Right-click the tray icon and choose Quit to exit fully. Upgrading never overwrites your database or language settings below.",
+    guide_copy_db_path: "Copy DB Path",
+    guide_s5_title: "5. Local Privacy & Security",
+    guide_s5_body: "All data stays inside a local SQLite WAL database with zero telemetry or cloud sync. The collector strictly enforces loopback-only endpoints (127.0.0.1 / localhost / ::1) and skips REJECT connections.",
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lang_roundtrip_and_invalid_inputs() {
+        assert_eq!(Lang::from_code("zh"), Some(Lang::Zh));
+        assert_eq!(Lang::from_code("ZH-CN"), Some(Lang::Zh));
+        assert_eq!(Lang::from_code("en"), Some(Lang::En));
+        assert_eq!(Lang::from_code("en-US"), Some(Lang::En));
+        assert_eq!(Lang::from_code("fr"), None);
+        assert_eq!(Lang::from_code(""), None);
+
+        assert_eq!(Lang::from_u8(Lang::Zh.as_u8()), Lang::Zh);
+        assert_eq!(Lang::from_u8(Lang::En.as_u8()), Lang::En);
+        assert_eq!(Lang::from_u8(255), Lang::Zh);
+
+        assert_eq!(Lang::Zh.toggle(), Lang::En);
+        assert_eq!(Lang::En.toggle(), Lang::Zh);
+    }
+
+    #[test]
+    fn all_range_labels_are_non_empty_and_localized() {
+        for range in TimeRange::ALL {
+            let zh = Lang::Zh.range_label(range);
+            let en = Lang::En.range_label(range);
+            assert!(!zh.is_empty());
+            assert!(!en.is_empty());
+            assert_ne!(zh, en, "expected distinct labels for {range:?}");
+        }
+    }
+}
