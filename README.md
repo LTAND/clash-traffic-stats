@@ -20,6 +20,14 @@
   <strong>简体中文</strong> · <a href="README_EN.md">English</a> · <a href="docs/RELEASE.md">发布与打包规范</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/hero-light.png" />
+    <img src="assets/screenshots/hero-light.png" width="100%" alt="Clash Traffic Stats 主界面预览" />
+  </picture>
+</p>
+
 ---
 
 ## 核心特性
@@ -32,6 +40,16 @@
 - **中英双语 & 深浅色主题**：标题栏一键切换 **`中文 / EN`**（同步实时更新系统托盘菜单与提示文字）与深浅色主题，偏好持久化至 `settings.json`。
 - **内置使用指南**：点击标题栏「指南」打开侧边栏，查看快速上手、图例说明、当前探测 API 地址、便携/安装模式与一键复制数据库路径。
 - **严格隐私与安全**：100% 本地存储、零遥测、不上传云端；采集器强制仅允许本机回环地址（`127.0.0.1` / `localhost` / `::1`），自动跳过 `REJECT` 连接。
+
+---
+
+## 界面预览
+
+> 以下截图均基于脱敏演示数据生成，不包含任何个人真实访问记录。
+
+| 浅色模式 · 应用树形展开 | 深色模式 · 多日柱状图点击下钻 |
+| :---: | :---: |
+| ![浅色模式预览](assets/screenshots/hero-light.png) | ![深色模式与下钻预览](assets/screenshots/hero-dark.png) |
 
 ---
 
@@ -96,6 +114,7 @@ cargo test --manifest-path desktop\Cargo.toml
 
 ```text
 assets/brand/            # 统一品牌 Logo (SVG / 256px PNG)
+assets/screenshots/      # 浅色/深色脱敏界面截图 (README 展示)
 desktop/                 # Rust + gpui-kit 原生桌面客户端
   assets/                # 嵌入资源 (logo.svg / icon.ico / tray-32.rgba / app.rc)
   packaging/installer.nsi# 双语免提权 NSIS 安装脚本
