@@ -231,24 +231,3 @@ jobs:
           body_path: release-notes.md
           files: release-assets/*
           make_latest: "true"
-
-      - name: Post-release Microsoft WDSI checklist
-        shell: bash
-        run: |
-          VER="${{ needs.preflight.outputs.version }}"
-          REL_URL="https://github.com/${{ github.repository }}/releases/tag/v${VER}"
-          {
-            echo "### Post-release Microsoft Defender WDSI Whitelist Checklist (v${VER})"
-            echo ""
-            echo "Microsoft WDSI requires interactive Microsoft account login + verification, so it cannot be automated in CI."
-            echo ""
-            echo "- Release URL: ${REL_URL}"
-            echo "- Files to submit (optional false-positive prevention):"
-            echo "  - \`ClashTrafficStats-v${VER}-windows-x64-setup.exe\`"
-            echo "  - \`clash-traffic-stats-desktop.exe\` (inside \`ClashTrafficStats-v${VER}-windows-x64-portable.zip\`)"
-            echo "- Reference checksums: \`SHA256SUMS.txt\`"
-            echo ""
-            echo "1. Open https://www.microsoft.com/en-us/wdsi/filesubmission and sign in with a Microsoft account."
-            echo "2. Select **Software developer**, upload the \`.exe\`, and choose **Incorrectly detected as malware/malicious**."
-            echo "3. Note it is an open-source local read-only Clash traffic stats viewer and link ${REL_URL}."
-          } >> "$GITHUB_STEP_SUMMARY"

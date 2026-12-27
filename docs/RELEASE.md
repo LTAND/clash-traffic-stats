@@ -45,12 +45,6 @@
 - `ClashTrafficStats-v<version>-windows-x64-portable.zip`（真绿色便携版，内含 `.portable`）
 - `SHA256SUMS.txt`（全部资产的 SHA-256 校验值）
 
-### 5. 发版后提交微软 Defender WDSI 开发者白名单（可选，免费）
-由于微软 WDSI 需要微软账号交互登录与人机验证，无法在 GitHub Actions 中自动完成；每次 Release 发布后，工作流会在 Summary 中生成待提交清单，按以下 3 步手工提交即可：
-1. 打开 https://www.microsoft.com/en-us/wdsi/filesubmission 并登录微软账号；
-2. 身份选择 **Software developer**，分别上传 `ClashTrafficStats-v<version>-windows-x64-setup.exe` 与便携包内的 `clash-traffic-stats-desktop.exe`；
-3. 选择误报类型（**Incorrectly detected as malware/malicious**），备注本项目为开源本地只读流量统计工具并附上对应 GitHub Release 链接。
-
 ---
 
 ## English
@@ -78,9 +72,3 @@ If `makensis.exe` is not installed locally, the script skips NSIS installer crea
 - `ClashTrafficStats-v<version>-windows-x64-setup.exe` — Bilingual per-user NSIS installer.
 - `ClashTrafficStats-v<version>-windows-x64-portable.zip` — True portable ZIP (contains `.portable`).
 - `SHA256SUMS.txt` — SHA-256 checksums for all published assets.
-
-### 5. Post-Release Microsoft Defender WDSI Submission (Optional, Free)
-Microsoft WDSI requires interactive sign-in and verification, so CI prints a checklist in the workflow Summary instead of submitting automatically:
-1. Open https://www.microsoft.com/en-us/wdsi/filesubmission and sign in with a Microsoft account.
-2. Select **Software developer** and upload `ClashTrafficStats-v<version>-windows-x64-setup.exe` and `clash-traffic-stats-desktop.exe` (from the portable ZIP).
-3. Choose **Incorrectly detected as malware/malicious**, note it is an open-source local read-only traffic viewer, and include the GitHub Release URL.
