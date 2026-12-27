@@ -188,7 +188,7 @@ impl TrafficDashboardView {
                         .map(|c| c.snapshot_status())
                         .unwrap_or_default();
                     view.autostart_enabled = autostart::is_autostart_enabled();
-                    if tick % 3 == 0 {
+                    if tick.is_multiple_of(3) {
                         view.reload_data(false, cx);
                     }
                     cx.notify();
