@@ -43,6 +43,7 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
   CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
   check-windows:
@@ -53,7 +54,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Exclude workspace & Cargo home from Defender realtime scan
+      - name: Prepare Windows build environment
         shell: pwsh
         run: |
           try {
@@ -62,34 +63,84 @@ jobs:
             Write-Host "Skipping Defender exclusion: $_"
           }
 
-      - name: Setup Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+          $needInstall = $true
+          if (Get-Command rustc -ErrorAction SilentlyContinue) {
+            $verLine = (rustc --version)
+            if ($verLine -match 'rustc\s+(\d+)\.(\d+)') {
+              $maj = [int]$Matches[1]
+              $min = [int]$Matches[2]
+              if (($maj -gt 1) -or ($maj -eq 1 -and $min -ge 85)) {
+                cargo clippy --version | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                  Write-Host "Using preinstalled $verLine with clippy"
+                  $needInstall = $false
+                }
+              }
+            }
+          }
+          if ($needInstall) {
+            rustup toolchain install stable --profile minimal --component clippy
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            rustup default stable
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $lld = $null
+          $lldCmd = Get-Command lld-link.exe -ErrorAction SilentlyContinue
+          if ($lldCmd) {
+            $lld = $lldCmd.Source
+          } elseif (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe") {
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            Write-Host "Using fast linker: $lld"
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } else {
+            Write-Host "lld-link.exe not found; using default MSVC linker"
+          }
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: "desktop -> target"
-          cache-on-failure: true
-          shared-key: win-gpui-ci-v1
+          cache-on-failure: false
+          shared-key: win-gpui-ci-v2
+
+      # Placed AFTER Swatinem/rust-cache so GitHub Actions saves shaders (reverse post order)
+      # BEFORE rust-cache cleans non-standard subdirectories under desktop/target.
+      - name: Cache precompiled GPUI DXBC shaders
+        uses: actions/cache@v4
+        with:
+          path: desktop/target/gpui-shaders
+          key: gpui-shaders-v1-${{ hashFiles('desktop/Cargo.lock') }}
 
       - name: Ensure precompiled GPUI DXBC shaders
         shell: pwsh
         run: |
           $shaderDir = "desktop/target/gpui-shaders"
-          $hasStamp = Test-Path (Join-Path $shaderDir "shaders.stamp")
-          $hasCso = $false
+          $csoCount = 0
           if (Test-Path $shaderDir) {
-            $hasCso = [bool](Get-ChildItem $shaderDir -Filter "*.cso" -ErrorAction SilentlyContinue)
+            $csoCount = @(Get-ChildItem $shaderDir -Filter "*.cso" -ErrorAction SilentlyContinue).Count
           }
-          if (-not $hasStamp -and -not $hasCso) {
-            Write-Host "Ensuring crate sources are fetched before shader compilation..."
-            cargo metadata --format-version 1 --manifest-path desktop/Cargo.toml | Out-Null
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($csoCount -lt 16) {
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $hlslPattern = Join-Path $cargoHome "registry\src\index.crates.io-*\gpui_renderer_d3d11-*\src\shaders.hlsl"
+            $hasHlsl = @(Get-Item $hlslPattern -ErrorAction SilentlyContinue).Count -gt 0
+            if (-not $hasHlsl) {
+              Write-Host "Fetching locked crate sources before shader compilation..."
+              cargo fetch --locked --manifest-path desktop/Cargo.toml
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
             Write-Host "Compiling GPUI DXBC shaders..."
             python desktop/scripts/compile_shaders.py
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (Test-Path $shaderDir) {
+            $fixedUtc = [datetime]::SpecifyKind([datetime]"2025-01-01T00:00:00", [System.DateTimeKind]::Utc)
+            Get-ChildItem $shaderDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+              $_.LastWriteTimeUtc = $fixedUtc
+            }
+            (Get-Item $shaderDir).LastWriteTimeUtc = $fixedUtc
           }
 
       - name: Clippy (all targets, -D warnings)

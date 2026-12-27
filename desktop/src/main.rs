@@ -10,6 +10,7 @@ mod settings;
 mod single_instance;
 mod tray;
 mod ui;
+mod updater;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};

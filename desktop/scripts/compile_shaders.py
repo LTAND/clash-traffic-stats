@@ -21,6 +21,9 @@ SHADER_STAGES = [("vertex", "vs"), ("fragment", "ps")]
 
 D3D_COMPILE_STANDARD_FILE_INCLUDE = ctypes.c_void_p(1)
 D3DCOMPILE_OPTIMIZATION_LEVEL3 = 1 << 15
+# Fixed timestamp (2025-01-01T00:00:00Z) so Cargo's rerun-if-changed check
+# never falsely rebuilds gpui_renderer_d3d11 after restoring or compiling shaders.
+FIXED_MTIME = 1735689600
 
 
 def _version_key(path: str) -> tuple[int, ...]:
@@ -129,8 +132,19 @@ def main() -> int:
 
             with open(out_path, "wb") as f:
                 f.write(code_bytes)
+            os.utime(out_path, (FIXED_MTIME, FIXED_MTIME))
             print(f"  OK {out_name:<28} {len(code_bytes):>6} bytes (DXBC)")
             total += 1
+
+    # Record matched gpui_renderer_d3d11 crate directory and shader count.
+    crate_dir_name = os.path.basename(os.path.dirname(os.path.dirname(hlsl_path)))
+    stamp_path = os.path.join(out_dir, "shaders.stamp")
+    with open(stamp_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"crate={crate_dir_name}\ncount={total}\n")
+    os.utime(stamp_path, (FIXED_MTIME, FIXED_MTIME))
+
+    # Pin directory mtime last (creating files above updates the directory mtime).
+    os.utime(out_dir, (FIXED_MTIME, FIXED_MTIME))
 
     print(f"SUCCESS: compiled {total} shader objects to {out_dir}")
     return 0

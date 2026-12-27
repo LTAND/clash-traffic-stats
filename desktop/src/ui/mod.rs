@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -28,6 +29,7 @@ use crate::db::{
 };
 use crate::i18n::Lang;
 use crate::settings::{AppSettings, save_settings};
+use crate::updater::{self, UpdateCheckState, UpdateOutcome};
 
 use traffic_table::{FlatRow, apply_toggle_expand_all, build_flat_rows, build_row_sizes};
 
@@ -75,6 +77,8 @@ pub struct TrafficDashboardView {
     pub selected_day: Option<String>,
     pub chart_collapsed: bool,
     pub autostart_enabled: bool,
+    pub update_state: UpdateCheckState,
+    _update_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _refresh_task: Task<()>,
 }
@@ -218,6 +222,8 @@ impl TrafficDashboardView {
             selected_day: None,
             chart_collapsed: false,
             autostart_enabled,
+            update_state: UpdateCheckState::Idle,
+            _update_task: None,
             _subscriptions: vec![sub_search],
             _refresh_task: refresh_task,
         }
@@ -321,14 +327,81 @@ impl TrafficDashboardView {
     }
 
     pub fn open_guide(&self, window: &mut Window, cx: &mut Context<Self>) {
-        guide_sheet::open_usage_guide(
-            self.lang,
-            self.db_path.clone(),
-            self.is_portable,
-            self.status.controller.clone(),
-            window,
-            cx,
-        );
+        guide_sheet::open_usage_guide(cx.entity(), window, cx);
+    }
+
+    pub fn open_github_url(lang: Lang, url: &str, window: &mut Window, cx: &mut App) {
+        match updater::validate_github_url(url) {
+            Ok(()) => cx.open_url(url),
+            Err(e) => {
+                let msg = format!(
+                    "{}: {}",
+                    lang.texts().url_blocked_prefix,
+                    lang.format_update_error(&e)
+                );
+                window.push_notification(Notification::error(msg), cx);
+            }
+        }
+    }
+
+    pub fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateCheckState::Checking) {
+            return;
+        }
+        self.update_state = UpdateCheckState::Checking;
+        cx.notify();
+
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { updater::check_latest_release(env!("CARGO_PKG_VERSION")) })
+                .await;
+
+            let _ = this.update_in(cx, |view, window, cx| {
+                view._update_task = None;
+                match result {
+                    Ok(UpdateOutcome::UpToDate { latest, .. }) => {
+                        view.update_state = UpdateCheckState::UpToDate { latest };
+                        let msg = view.lang.format_update_up_to_date(&latest.to_string());
+                        window.push_notification(Notification::success(msg), cx);
+                    }
+                    Ok(UpdateOutcome::UpdateAvailable(info)) => {
+                        let lang = view.lang;
+                        let download_url = info.html_url.clone();
+                        let latest_str = info.version.to_string();
+                        view.update_state = UpdateCheckState::UpdateAvailable(info);
+                        let msg =
+                            lang.format_update_available_msg(env!("CARGO_PKG_VERSION"), &latest_str);
+                        let title = lang.texts().update_available_title;
+                        let btn_label = lang.texts().update_open_download_btn;
+                        window.push_notification(
+                            Notification::info(msg).title(title).action(move |_, _window, cx| {
+                                let url = download_url.clone();
+                                Button::new("notif-open-release")
+                                    .primary()
+                                    .xsmall()
+                                    .label(btn_label)
+                                    .on_click(cx.listener(move |notif, _, window, cx| {
+                                        TrafficDashboardView::open_github_url(
+                                            lang, &url, window, cx,
+                                        );
+                                        notif.dismiss(window, cx);
+                                    }))
+                            }),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        let msg = view.lang.format_update_error(&err);
+                        let title = view.lang.texts().update_error_title;
+                        view.update_state = UpdateCheckState::Failed(msg.clone());
+                        window.push_notification(Notification::error(msg).title(title), cx);
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self._update_task = Some(task);
     }
 
     pub fn set_range(&mut self, range: TimeRange, cx: &mut Context<Self>) {

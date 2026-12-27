@@ -52,15 +52,31 @@ if ($running) {
     }
 }
 
-# 2. Ensure precompiled GPUI DXBC shaders exist
+# 2. Ensure precompiled GPUI DXBC shaders exist without triggering crates.io index updates unnecessarily
 $shaderDir = Join-Path $desktopDir "target\gpui-shaders"
-if (-not (Test-Path (Join-Path $shaderDir "shaders.stamp")) -and -not (Get-ChildItem $shaderDir -Filter "*.cso" -ErrorAction SilentlyContinue)) {
-    Write-Host "Ensuring crate sources are fetched before shader compilation..."
-    cargo metadata --format-version 1 --manifest-path $cargoToml | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with exit code $LASTEXITCODE" }
+$csoCount = 0
+if (Test-Path $shaderDir) {
+    $csoCount = @(Get-ChildItem $shaderDir -Filter "*.cso" -ErrorAction SilentlyContinue).Count
+}
+if ($csoCount -lt 16) {
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+    $hlslPattern = Join-Path $cargoHome "registry\src\index.crates.io-*\gpui_renderer_d3d11-*\src\shaders.hlsl"
+    $hasHlsl = @(Get-Item $hlslPattern -ErrorAction SilentlyContinue).Count -gt 0
+    if (-not $hasHlsl) {
+        Write-Host "Fetching locked crate sources before shader compilation..."
+        cargo fetch --locked --manifest-path $cargoToml
+        if ($LASTEXITCODE -ne 0) { throw "cargo fetch --locked failed with exit code $LASTEXITCODE" }
+    }
     Write-Host "Compiling GPUI DXBC shaders..."
     python (Join-Path $desktopDir "scripts\compile_shaders.py")
     if ($LASTEXITCODE -ne 0) { throw "compile_shaders.py failed with exit code $LASTEXITCODE" }
+}
+if (Test-Path $shaderDir) {
+    $fixedUtc = [datetime]::SpecifyKind([datetime]"2025-01-01T00:00:00", [System.DateTimeKind]::Utc)
+    Get-ChildItem $shaderDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+        $_.LastWriteTimeUtc = $fixedUtc
+    }
+    (Get-Item $shaderDir).LastWriteTimeUtc = $fixedUtc
 }
 
 # 3. Build Release binary (inside desktop/ so .cargo/config.toml relative GPUI_SHADERS_DIR applies without busting cache)

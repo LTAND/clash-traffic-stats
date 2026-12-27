@@ -191,6 +191,51 @@ impl Lang {
             Lang::En => format!("Clash Traffic Stats | Today Proxy {proxy} · Direct {direct}"),
         }
     }
+
+    pub fn format_update_up_to_date(self, version: &str) -> String {
+        match self {
+            Lang::Zh => format!("当前已是最新版本 (v{version})"),
+            Lang::En => format!("You're up to date (v{version})"),
+        }
+    }
+
+    pub fn format_update_available_badge(self, latest: &str) -> String {
+        match self {
+            Lang::Zh => format!("新版本 v{latest}"),
+            Lang::En => format!("New: v{latest}"),
+        }
+    }
+
+    pub fn format_update_available_msg(self, current: &str, latest: &str) -> String {
+        match self {
+            Lang::Zh => format!("发现新版本 v{latest}（当前 v{current}），点击打开 GitHub 下载页。"),
+            Lang::En => format!("Version v{latest} is available (current v{current}). Open GitHub Releases to download."),
+        }
+    }
+
+    pub fn format_update_error(self, err: &crate::updater::UpdateError) -> String {
+        use crate::updater::UpdateError;
+        match (self, err) {
+            (Lang::Zh, UpdateError::Network(code)) => format!("网络请求失败 (WinHTTP 错误码 {code})"),
+            (Lang::En, UpdateError::Network(code)) => format!("Network request failed (WinHTTP error {code})"),
+            (Lang::Zh, UpdateError::HttpStatus(code)) => format!("GitHub API 返回异常状态码 (HTTP {code})"),
+            (Lang::En, UpdateError::HttpStatus(code)) => format!("GitHub API returned HTTP {code}"),
+            (Lang::Zh, UpdateError::RateLimited(code)) => format!("请求过于频繁，已触发 GitHub 限流 (HTTP {code})"),
+            (Lang::En, UpdateError::RateLimited(code)) => format!("GitHub API rate limit reached (HTTP {code})"),
+            (Lang::Zh, UpdateError::NoPublishedRelease) => "仓库暂未发布正式 Release 版本 (HTTP 404)".to_string(),
+            (Lang::En, UpdateError::NoPublishedRelease) => "No published release found on GitHub (HTTP 404)".to_string(),
+            (Lang::Zh, UpdateError::ResponseTooLarge) => "服务器响应体超出安全大小上限".to_string(),
+            (Lang::En, UpdateError::ResponseTooLarge) => "Server response exceeded safety size limit".to_string(),
+            (Lang::Zh, UpdateError::InvalidJson(detail)) => format!("响应内容解析失败: {detail}"),
+            (Lang::En, UpdateError::InvalidJson(detail)) => format!("Failed to parse response JSON: {detail}"),
+            (Lang::Zh, UpdateError::InvalidVersion(tag)) => format!("版本号格式无效或为预发布版本: {tag}"),
+            (Lang::En, UpdateError::InvalidVersion(tag)) => format!("Invalid or prerelease version tag: {tag}"),
+            (Lang::Zh, UpdateError::InvalidRelease(tag)) => format!("检测到草稿或预发布版本，已忽略: {tag}"),
+            (Lang::En, UpdateError::InvalidRelease(tag)) => format!("Ignored draft or prerelease tag: {tag}"),
+            (Lang::Zh, UpdateError::DisallowedUrl(url)) => format!("非受信任的仓库链接: {url}"),
+            (Lang::En, UpdateError::DisallowedUrl(url)) => format!("Untrusted repository URL: {url}"),
+        }
+    }
 }
 
 pub struct UiTexts {
@@ -280,6 +325,18 @@ pub struct UiTexts {
     pub guide_copy_db_path: &'static str,
     pub guide_s5_title: &'static str,
     pub guide_s5_body: &'static str,
+    pub guide_s6_title: &'static str,
+    pub guide_s6_body: &'static str,
+    pub update_check_btn: &'static str,
+    pub update_checking: &'static str,
+    pub update_open_download_btn: &'static str,
+    pub update_open_releases_btn: &'static str,
+    pub update_available_title: &'static str,
+    pub update_error_title: &'static str,
+    pub feedback_issue_btn: &'static str,
+    pub feedback_copy_diag_btn: &'static str,
+    pub feedback_diag_copied: &'static str,
+    pub url_blocked_prefix: &'static str,
 }
 
 static ZH_TEXTS: UiTexts = UiTexts {
@@ -288,7 +345,7 @@ static ZH_TEXTS: UiTexts = UiTexts {
     status_auth_failed: "鉴权失败 (401/403)",
     status_db_error: "数据库异常",
     guide_btn: "指南",
-    guide_tooltip: "打开使用指南",
+    guide_tooltip: "打开使用指南、检查更新与问题反馈",
     lang_btn: "EN",
     lang_tooltip: "Switch to English",
     autostart_label: "自启",
@@ -368,7 +425,19 @@ static ZH_TEXTS: UiTexts = UiTexts {
     guide_s4_body: "点击窗口关闭按钮会隐藏至系统托盘继续后台低功耗采集；如需彻底退出，请在托盘图标右键菜单点击「退出」。数据库与语言设置默认存放在下方目录，升级安装不会覆盖历史数据。",
     guide_copy_db_path: "复制数据库路径",
     guide_s5_title: "5. 本地隐私与安全边界",
-    guide_s5_body: "所有流量统计均存储在本地 SQLite WAL 数据库中，零遥测、不上传任何云端；采集器强制仅允许访问本机回环地址（127.0.0.1 / localhost / ::1），并主动跳过 REJECT 拦截连接。",
+    guide_s5_body: "所有流量统计均存储在本地 SQLite WAL 数据库中，零后台遥测；采集器强制仅允许访问本机回环地址（127.0.0.1 / localhost / ::1），并主动跳过 REJECT 拦截连接。仅当你手动点击「检查更新」时才会请求 GitHub Releases API。",
+    guide_s6_title: "6. 检查更新与问题反馈",
+    guide_s6_body: "仅在你手动点击时查询 GitHub Releases 最新版本，不会后台联网，也不会自动下载或静默覆盖程序；遇到问题可前往 GitHub 提交反馈并附带脱敏诊断信息。",
+    update_check_btn: "检查更新",
+    update_checking: "正在检查更新...",
+    update_open_download_btn: "打开下载页",
+    update_open_releases_btn: "全部版本",
+    update_available_title: "发现新版本",
+    update_error_title: "检查更新失败",
+    feedback_issue_btn: "反馈问题",
+    feedback_copy_diag_btn: "复制诊断信息",
+    feedback_diag_copied: "已复制脱敏诊断信息（不含路径与流量隐私）",
+    url_blocked_prefix: "已拦截不安全链接",
 };
 
 static EN_TEXTS: UiTexts = UiTexts {
@@ -377,7 +446,7 @@ static EN_TEXTS: UiTexts = UiTexts {
     status_auth_failed: "Auth failed (401/403)",
     status_db_error: "Database error",
     guide_btn: "Guide",
-    guide_tooltip: "Open Usage Guide",
+    guide_tooltip: "Usage Guide, Updates & Feedback",
     lang_btn: "中文",
     lang_tooltip: "切换为中文",
     autostart_label: "Autostart",
@@ -457,7 +526,19 @@ static EN_TEXTS: UiTexts = UiTexts {
     guide_s4_body: "Closing the window keeps the lightweight collector running in the system tray. Right-click the tray icon and choose Quit to exit fully. Upgrading never overwrites your database or language settings below.",
     guide_copy_db_path: "Copy DB Path",
     guide_s5_title: "5. Local Privacy & Security",
-    guide_s5_body: "All data stays inside a local SQLite WAL database with zero telemetry or cloud sync. The collector strictly enforces loopback-only endpoints (127.0.0.1 / localhost / ::1) and skips REJECT connections.",
+    guide_s5_body: "All data stays inside a local SQLite WAL database with zero background telemetry. The collector strictly enforces loopback-only endpoints (127.0.0.1 / localhost / ::1) and skips REJECT connections. Network access only occurs when you manually click Check Updates.",
+    guide_s6_title: "6. Updates & Feedback",
+    guide_s6_body: "Checks GitHub Releases only when clicked—no background network requests and no silent downloads. Report bugs on GitHub with sanitized diagnostic info.",
+    update_check_btn: "Check Updates",
+    update_checking: "Checking for updates...",
+    update_open_download_btn: "Open Download Page",
+    update_open_releases_btn: "Releases",
+    update_available_title: "Update Available",
+    update_error_title: "Update Check Failed",
+    feedback_issue_btn: "Report Issue",
+    feedback_copy_diag_btn: "Copy Diagnostics",
+    feedback_diag_copied: "Copied sanitized diagnostics (no paths or traffic data)",
+    url_blocked_prefix: "Blocked unsafe URL",
 };
 
 #[cfg(test)]
@@ -490,5 +571,62 @@ mod tests {
             assert!(!en.is_empty());
             assert_ne!(zh, en, "expected distinct labels for {range:?}");
         }
+    }
+
+    #[test]
+    fn update_and_feedback_texts_are_non_empty_and_localized() {
+        let zh = Lang::Zh.texts();
+        let en = Lang::En.texts();
+        for (z, e) in [
+            (zh.guide_tooltip, en.guide_tooltip),
+            (zh.guide_s6_title, en.guide_s6_title),
+            (zh.guide_s6_body, en.guide_s6_body),
+            (zh.update_check_btn, en.update_check_btn),
+            (zh.update_checking, en.update_checking),
+            (zh.update_open_download_btn, en.update_open_download_btn),
+            (zh.update_open_releases_btn, en.update_open_releases_btn),
+            (zh.update_available_title, en.update_available_title),
+            (zh.update_error_title, en.update_error_title),
+            (zh.feedback_issue_btn, en.feedback_issue_btn),
+            (zh.feedback_copy_diag_btn, en.feedback_copy_diag_btn),
+            (zh.feedback_diag_copied, en.feedback_diag_copied),
+            (zh.url_blocked_prefix, en.url_blocked_prefix),
+        ] {
+            assert!(!z.is_empty());
+            assert!(!e.is_empty());
+            assert_ne!(z, e);
+        }
+
+        use crate::updater::UpdateError;
+        for err in [
+            UpdateError::Network(12007),
+            UpdateError::HttpStatus(500),
+            UpdateError::RateLimited(429),
+            UpdateError::NoPublishedRelease,
+            UpdateError::ResponseTooLarge,
+            UpdateError::InvalidJson("eof".into()),
+            UpdateError::InvalidVersion("bad".into()),
+            UpdateError::InvalidRelease("v0.2.0-beta.1".into()),
+            UpdateError::DisallowedUrl("https://evil.com".into()),
+        ] {
+            let z = Lang::Zh.format_update_error(&err);
+            let e = Lang::En.format_update_error(&err);
+            assert!(!z.is_empty());
+            assert!(!e.is_empty());
+            assert_ne!(z, e);
+        }
+
+        assert_ne!(
+            Lang::Zh.format_update_up_to_date("0.1.0"),
+            Lang::En.format_update_up_to_date("0.1.0")
+        );
+        assert_ne!(
+            Lang::Zh.format_update_available_badge("0.2.0"),
+            Lang::En.format_update_available_badge("0.2.0")
+        );
+        assert_ne!(
+            Lang::Zh.format_update_available_msg("0.1.0", "0.2.0"),
+            Lang::En.format_update_available_msg("0.1.0", "0.2.0")
+        );
     }
 }
