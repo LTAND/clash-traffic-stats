@@ -10,6 +10,7 @@ function main(config, profileName) {
 
     // ================= 国内常用域名直连 =================
     'DOMAIN-SUFFIX,deepseek.com,DIRECT',            // DeepSeek 官方服务与接口
+    'DOMAIN-SUFFIX,steamcontent.com,DIRECT',        // Steam 游戏本体下载直连（不影响商店走代理）
 
     // ================= 聊天、会议与办公 =================
     'PROCESS-NAME,Weixin.exe,DIRECT',               // 微信 4.x 主程序
@@ -133,6 +134,7 @@ function main(config, profileName) {
     'PROCESS-NAME,5EClient.exe,DIRECT',             // 5E 对战平台
     'PROCESS-NAME,完美世界竞技平台.exe,DIRECT',      // 完美世界竞技平台
     'PROCESS-NAME,leigod.exe,DIRECT',               // 雷神加速器（避免与代理路由冲突）
+    'PROCESS-NAME,leishenSdk.exe,DIRECT',           // 雷神加速器 SDK 子进程
     'PROCESS-NAME,uu.exe,DIRECT',                   // 网易 UU 加速器
     'PROCESS-NAME,wegame.exe,DIRECT',               // 腾讯 WeGame
     'PROCESS-NAME,TenioDL.exe,DIRECT',              // 腾讯游戏下载器
