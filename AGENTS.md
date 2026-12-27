@@ -4,11 +4,10 @@
 
 ## 禁止上传敏感信息
 
-1. **严禁暂存、提交或推送任何运行时个人数据与状态文件**（已列入 `.gitignore`，禁止使用 `git add -f` 强行添加）：
+1. **严禁暂存、提交或推送任何运行时个人数据、配置与构建产物**（已列入 `.gitignore`，禁止使用 `git add -f` 强行添加）：
    - `traffic.db`、`traffic.db-shm`、`traffic.db-wal`
-   - `stats-data.js`、`stats-data.js.tmp`
-   - `collector.lock`、`collector.pid`、`collector.stop`
-   - `__pycache__/`、`*.pyc`
+   - `settings.json`
+   - `desktop/target/`、`dist-artifacts/`、`*.pdb`
 2. **严禁在代码、脚本、文档、注释或 commit message 中写入敏感信息**：
    - 真实的 API Key、Token、密钥、密码、Cookie
    - 代理订阅链接、节点地址与凭据

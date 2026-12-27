@@ -2,6 +2,12 @@
 name = "clash-traffic-stats-desktop"
 version = "0.1.0"
 edition = "2024"
+description = "Lightweight native Windows desktop client for Clash Verge per-app and per-domain traffic statistics"
+license = "MIT"
+repository = "https://github.com/LTAND/clash-traffic-stats"
+readme = "../README.md"
+keywords = ["clash", "clash-verge", "traffic", "gpui", "windows"]
+categories = ["network-programming", "visualization"]
 
 [dependencies]
 gpui-kit = "1.1.0"
@@ -22,6 +28,5 @@ windows-sys = { version = "0.61.2", features = [
 [profile.release]
 opt-level = "s"
 lto = "thin"
-codegen-units = 1
+codegen-units = 8
 strip = true
-panic = "abort"

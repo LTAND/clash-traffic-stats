@@ -6,8 +6,15 @@ on:
       - main
     paths-ignore:
       - "AGENTS.md"
+      - "LICENSE"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
       - "docs/**"
       - "README*.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+      - ".github/workflows/ci.yml"
+      - "assets/screenshots/**"
       - "assets/brand/*.png"
   workflow_dispatch:
     inputs:
@@ -101,6 +108,15 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Exclude workspace & Cargo home from Defender realtime scan
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Skipping Defender exclusion: $_"
+          }
+
       - name: Setup Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -109,7 +125,7 @@ jobs:
         with:
           workspaces: "desktop -> target"
           cache-on-failure: true
-          shared-key: win-gpui-v1
+          shared-key: win-gpui-release-v1
 
       - name: Ensure NSIS is available
         shell: pwsh
@@ -197,6 +213,11 @@ jobs:
               sums,
               "```",
               "",
+              "## Windows SmartScreen / SHA-256 校验说明",
+              "",
+              "Current open-source builds are unsigned; Windows SmartScreen may warn on first run. Verify the SHA-256 checksum above before clicking **More info → Run anyway**.",
+              "当前开源发布包未使用商业代码签名证书，首次运行可能弹出 SmartScreen 提示。核对上方 SHA-256 哈希一致后，点击 **「更多信息」→「仍要运行」** 即可。",
+              "",
           ])
           Path("release-notes.md").write_text(notes, encoding="utf-8")
           PY
@@ -210,3 +231,24 @@ jobs:
           body_path: release-notes.md
           files: release-assets/*
           make_latest: "true"
+
+      - name: Post-release Microsoft WDSI checklist
+        shell: bash
+        run: |
+          VER="${{ needs.preflight.outputs.version }}"
+          REL_URL="https://github.com/${{ github.repository }}/releases/tag/v${VER}"
+          {
+            echo "### Post-release Microsoft Defender WDSI Whitelist Checklist (v${VER})"
+            echo ""
+            echo "Microsoft WDSI requires interactive Microsoft account login + verification, so it cannot be automated in CI."
+            echo ""
+            echo "- Release URL: ${REL_URL}"
+            echo "- Files to submit (optional false-positive prevention):"
+            echo "  - \`ClashTrafficStats-v${VER}-windows-x64-setup.exe\`"
+            echo "  - \`clash-traffic-stats-desktop.exe\` (inside \`ClashTrafficStats-v${VER}-windows-x64-portable.zip\`)"
+            echo "- Reference checksums: \`SHA256SUMS.txt\`"
+            echo ""
+            echo "1. Open https://www.microsoft.com/en-us/wdsi/filesubmission and sign in with a Microsoft account."
+            echo "2. Select **Software developer**, upload the \`.exe\`, and choose **Incorrectly detected as malware/malicious**."
+            echo "3. Note it is an open-source local read-only Clash traffic stats viewer and link ${REL_URL}."
+          } >> "$GITHUB_STEP_SUMMARY"

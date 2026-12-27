@@ -1,0 +1,107 @@
+name: CI (Windows)
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev
+    paths-ignore:
+      - "README*.md"
+      - "docs/**"
+      - "LICENSE"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
+      - "AGENTS.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+      - "assets/screenshots/**"
+      - "assets/brand/*.png"
+  push:
+    branches:
+      - dev
+    paths-ignore:
+      - "README*.md"
+      - "docs/**"
+      - "LICENSE"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
+      - "AGENTS.md"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+      - "assets/screenshots/**"
+      - "assets/brand/*.png"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  check-windows:
+    name: Clippy, Test & Metadata (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Exclude workspace & Cargo home from Defender realtime scan
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Skipping Defender exclusion: $_"
+          }
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop -> target"
+          cache-on-failure: true
+          shared-key: win-gpui-ci-v1
+
+      - name: Ensure precompiled GPUI DXBC shaders
+        shell: pwsh
+        run: |
+          $shaderDir = "desktop/target/gpui-shaders"
+          $hasStamp = Test-Path (Join-Path $shaderDir "shaders.stamp")
+          $hasCso = $false
+          if (Test-Path $shaderDir) {
+            $hasCso = [bool](Get-ChildItem $shaderDir -Filter "*.cso" -ErrorAction SilentlyContinue)
+          }
+          if (-not $hasStamp -and -not $hasCso) {
+            Write-Host "Ensuring crate sources are fetched before shader compilation..."
+            cargo metadata --format-version 1 --manifest-path desktop/Cargo.toml | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "Compiling GPUI DXBC shaders..."
+            python desktop/scripts/compile_shaders.py
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Clippy (all targets, -D warnings)
+        shell: pwsh
+        working-directory: desktop
+        run: cargo clippy --all-targets --no-deps -- -D warnings
+
+      - name: Unit tests
+        shell: pwsh
+        working-directory: desktop
+        run: cargo test
+
+      - name: Release metadata check
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Check

@@ -1,0 +1,73 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior / 反馈客户端故障或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请注意**隐私保护**：请勿上传 `traffic.db`、代理订阅链接、节点配置、外部控制密钥或敏感个人访问域名（截图前请先脱敏）。
+        Thank you for reporting! For your **privacy**, please do NOT attach `traffic.db`, subscription URLs, node configs, controller secrets, or sensitive personal domains.
+
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version / 客户端版本
+      placeholder: e.g. v0.1.0
+    validations:
+      required: true
+
+  - type: input
+    id: windows_version
+    attributes:
+      label: Windows Version / 系统版本
+      placeholder: e.g. Windows 11 24H2 (26100)
+    validations:
+      required: true
+
+  - type: input
+    id: clash_version
+    attributes:
+      label: Clash Verge / Mihomo Version / 内核版本
+      placeholder: e.g. Clash Verge Rev v2.x.x / mihomo v1.x.x
+    validations:
+      required: false
+
+  - type: dropdown
+    id: run_mode
+    attributes:
+      label: Run Mode / 运行方式
+      options:
+        - Portable ZIP (便携版)
+        - NSIS Setup (安装包)
+        - Built from source (源码编译)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Problem Description & Reproduction Steps / 问题描述与复现步骤
+      description: Describe what happened and how to reproduce it.
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs Actual Behavior / 预期与实际结果
+      description: What did you expect to happen, and what happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra_context
+    attributes:
+      label: Additional Context / 补充信息（日志或脱敏截图）
+      description: Attach sanitized screenshots, error messages, or relevant config snippets.
+    validations:
+      required: false
