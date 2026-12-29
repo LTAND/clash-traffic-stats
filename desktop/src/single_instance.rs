@@ -49,7 +49,7 @@ fn sanitize_ipc_tag(raw: &str) -> String {
             }
         })
         .collect();
-    if cleaned.len() <= 42 {
+    if cleaned.len() <= 32 {
         return cleaned;
     }
     // FNV-1a 64-bit hash keeps socket filenames unique and well under macOS SUN_LEN (104 bytes).
@@ -58,29 +58,31 @@ fn sanitize_ipc_tag(raw: &str) -> String {
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    format!("{}-{hash:016x}", &cleaned[..24])
+    format!("{}-{hash:016x}", &cleaned[..15])
 }
 
 #[cfg(unix)]
 fn unix_ipc_dir() -> std::path::PathBuf {
     use std::os::unix::fs::DirBuilderExt;
 
-    let base = if cfg!(target_os = "macos") {
+    let uid = unsafe { libc::geteuid() };
+    let fallback = std::path::PathBuf::from(format!("/tmp/cts-{uid}"));
+    let candidate = if cfg!(target_os = "macos") {
         std::env::var_os("TMPDIR")
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
-            .join("clash-traffic-stats")
+            .map(|d| d.join("cts"))
     } else {
         std::env::var_os("XDG_RUNTIME_DIR")
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
             .map(|d| d.join("clash-traffic-stats"))
-            .unwrap_or_else(|| {
-                let uid = unsafe { libc::geteuid() };
-                std::path::PathBuf::from(format!("/tmp/clash-traffic-stats-{uid}"))
-            })
     };
+
+    // Reserve space for "/<32-char-tag>.sock\0" (39 bytes) so macOS SUN_LEN (104 bytes) is never exceeded.
+    let base = candidate
+        .filter(|p| p.as_os_str().len() + 39 < 104)
+        .unwrap_or(fallback);
 
     let _ = std::fs::DirBuilder::new()
         .recursive(true)
@@ -455,8 +457,8 @@ mod tests {
         assert_eq!(short, "ClashTrafficStatsDesktopMutex");
         let long_a = sanitize_ipc_tag("Local\\ClashTrafficStatsVeryLongIdentifierSuffix_1234567890_a");
         let long_b = sanitize_ipc_tag("Local\\ClashTrafficStatsVeryLongIdentifierSuffix_1234567890_b");
-        assert!(long_a.len() <= 42);
-        assert!(long_b.len() <= 42);
+        assert!(long_a.len() <= 32);
+        assert!(long_b.len() <= 32);
         assert_ne!(long_a, long_b);
     }
 }
