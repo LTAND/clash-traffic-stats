@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-29
+
+### Added / 新增
+- Persisted UI preferences (`theme`: `system` / `light` / `dark`, default time `range`, and trend chart collapse state) in `settings.json`, plus full in-memory session state preservation across close-to-tray and window reopen. / `settings.json` 新增持久化主题偏好（跟随系统/浅色/深色）、默认统计周期与趋势图折叠状态，并在关闭窗口最小化至托盘后重新打开时完整保留筛选、搜索、排序、展开与单日下钻上下文。
+- Bilingual (`中文 / EN`) built-in application catalog for 170+ Windows, macOS, and Linux processes with instant in-memory relocalization, plus fully localized collector and autostart diagnostic messages. / 内置 170+ 款三平台常见应用的中英双语词典（切换语言即时内存重映射，零数据库重查），并补齐采集器与开机自启错误诊断的完整中英文本地化。
+
+### Changed / 优化
+- Unified cross-platform `platform/` module (`windows` / `macos` / `linux`), modularized `collector/` and `ui/table_model`, replaced 150ms idle UI/registry polling with a zero-idle `async-channel` event loop, and moved SQLite dashboard queries off the UI thread with flush-generation gating and live un-flushed Today KPI overlay. / 重构统一跨平台 `platform/` 抽象层并拆分 `collector/` 与 `ui/table_model` 模块；以零空转 `async-channel` 事件驱动替代 150ms 轮询与高频注册表探测；SQLite 查询移至后台线程并按刷盘代数按需触发，同时在今日 KPI 卡片叠加未刷盘实时增量。
+- Upgraded GitHub Actions CI & Release workflows to Node 24 actions (`checkout@v6`, `cache@v5`, `upload-artifact@v6`, `download-artifact@v7`), extracted shared `.github/actions/setup-windows-rust` composite action, and split macOS release packaging into a parallel native `arm64` (`macos-latest`) + `x64` (`macos-15-intel`) matrix. / 升级 CI 与发版流水线至 Node 24 Actions，抽取 Windows 公共构建缓存 Action，并将 macOS 发版拆分为 `arm64` 与 `x64` 双机并行原生构建测试矩阵。
+
+### Fixed / 修复
+- Supported macOS binary (`bplist00`) `Info.plist` display name extraction with XML entity unescaping, skipped `env` prefixes and generic wrapper binaries (`sh`, `flatpak`, `python3`) in Linux `.desktop` `Exec=` indexing, and hardened `PROCESS-NAME` rule copying against comma/newline injection. / 支持 macOS 二进制 `bplist00` 格式 `Info.plist` 应用名解析与 XML 实体反转义，修复 Linux `.desktop` `Exec=env` 前缀解析与通用宿主包装器误匹配，并加固 `PROCESS-NAME` 规则快捷复制防逗号/换行注入。
+
 ## [0.6.0] - 2026-12-29
 
 ### Added / 新增
