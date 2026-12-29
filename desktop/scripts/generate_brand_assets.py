@@ -6,6 +6,8 @@ Outputs:
   - assets/brand/logo-256.png
   - desktop/assets/logo.svg
   - desktop/assets/icon.ico      (16, 32, 48, 256 px PNG-in-ICO frames)
+  - desktop/assets/icon-256.png  (256x256 PNG for Linux hicolor icon)
+  - desktop/assets/AppIcon.icns  (macOS ICNS with 16/32/128/256/512 px PNG chunks)
   - desktop/assets/tray-32.rgba  (32x32x4 = 4096 bytes raw RGBA for tray_icon)
 """
 
@@ -211,6 +213,15 @@ def encode_ico(frames: list[tuple[int, bytes]]) -> bytes:
     return header + bytes(entries) + bytes(payload)
 
 
+def encode_icns(chunks: list[tuple[bytes, bytes]]) -> bytes:
+    body = bytearray()
+    for os_type, png in chunks:
+        assert len(os_type) == 4
+        body.extend(struct.pack(">4sI", os_type, 8 + len(png)))
+        body.extend(png)
+    return struct.pack(">4sI", b"icns", 8 + len(body)) + bytes(body)
+
+
 def main() -> None:
     BRAND_DIR.mkdir(parents=True, exist_ok=True)
     DESKTOP_ASSETS.mkdir(parents=True, exist_ok=True)
@@ -223,17 +234,29 @@ def main() -> None:
     assert len(tray_rgba) == 32 * 32 * 4
     (DESKTOP_ASSETS / "tray-32.rgba").write_bytes(tray_rgba)
 
-    # PNG frames for ICO (16, 32, 48, 256)
-    ico_frames: list[tuple[int, bytes]] = []
-    for sz in (16, 32, 48, 256):
-        ss = 4 if sz <= 48 else 2
+    # Render PNG frames once for ICO, Linux PNG, and macOS ICNS
+    png_by_size: dict[int, bytes] = {}
+    for sz in (16, 32, 48, 128, 256, 512):
+        ss = 4 if sz <= 48 else (2 if sz <= 256 else 1)
         rgba = tray_rgba if sz == 32 else render_rgba(sz, supersample=ss)
-        png = encode_png(sz, rgba)
-        ico_frames.append((sz, png))
-        if sz == 256:
-            (BRAND_DIR / "logo-256.png").write_bytes(png)
+        png_by_size[sz] = encode_png(sz, rgba)
 
-    (DESKTOP_ASSETS / "icon.ico").write_bytes(encode_ico(ico_frames))
+    (BRAND_DIR / "logo-256.png").write_bytes(png_by_size[256])
+    (DESKTOP_ASSETS / "icon-256.png").write_bytes(png_by_size[256])
+    (DESKTOP_ASSETS / "icon.ico").write_bytes(
+        encode_ico([(sz, png_by_size[sz]) for sz in (16, 32, 48, 256)])
+    )
+    (DESKTOP_ASSETS / "AppIcon.icns").write_bytes(
+        encode_icns(
+            [
+                (b"icp4", png_by_size[16]),
+                (b"icp5", png_by_size[32]),
+                (b"ic07", png_by_size[128]),
+                (b"ic08", png_by_size[256]),
+                (b"ic09", png_by_size[512]),
+            ]
+        )
+    )
 
     print("Generated brand assets:")
     for p in [
@@ -241,6 +264,8 @@ def main() -> None:
         BRAND_DIR / "logo-256.png",
         DESKTOP_ASSETS / "logo.svg",
         DESKTOP_ASSETS / "icon.ico",
+        DESKTOP_ASSETS / "icon-256.png",
+        DESKTOP_ASSETS / "AppIcon.icns",
         DESKTOP_ASSETS / "tray-32.rgba",
     ]:
         print(f"  - {p.relative_to(ROOT)} ({p.stat().st_size} bytes)")

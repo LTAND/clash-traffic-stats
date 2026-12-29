@@ -494,6 +494,21 @@ fn load_snapshot(
     }
 }
 
+fn platform_ui_font_family() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "Microsoft YaHei"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        ".AppleSystemUIFont"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        "Noto Sans CJK SC"
+    }
+}
+
 impl Render for TrafficDashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let avail_w = (f32::from(window.viewport_size().width) - 50.0).max(820.0);
@@ -511,7 +526,7 @@ impl Render for TrafficDashboardView {
             .overflow_hidden()
             .bg(bg)
             .text_color(fg)
-            .font_family("Microsoft YaHei")
+            .font_family(platform_ui_font_family())
             .child(self.render_title_bar(is_dark, cx))
             .child(
                 v_flex()

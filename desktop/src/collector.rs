@@ -276,8 +276,49 @@ pub enum FetchError {
     Parse(String),
 }
 
+enum ControllerStream {
+    Tcp(TcpStream),
+    #[cfg(unix)]
+    Unix(std::os::unix::net::UnixStream),
+}
+
+impl std::io::Read for ControllerStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.read(buf),
+            #[cfg(unix)]
+            Self::Unix(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for ControllerStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.write(buf),
+            #[cfg(unix)]
+            Self::Unix(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.flush(),
+            #[cfg(unix)]
+            Self::Unix(s) => s.flush(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ControllerTarget {
+    Tcp(String, u16),
+    #[cfg(unix)]
+    Unix(PathBuf),
+}
+
 pub struct HttpKeepAliveClient {
-    conn: Option<(String, u16, BufReader<TcpStream>)>,
+    conn: Option<(ControllerTarget, BufReader<ControllerStream>)>,
 }
 
 impl HttpKeepAliveClient {
@@ -289,7 +330,7 @@ impl HttpKeepAliveClient {
         self.conn = None;
     }
 
-    fn connect(host: &str, port: u16) -> Result<BufReader<TcpStream>, FetchError> {
+    fn connect_tcp(host: &str, port: u16) -> Result<BufReader<ControllerStream>, FetchError> {
         let addrs: Vec<SocketAddr> = (host, port)
             .to_socket_addrs()
             .map_err(|e| FetchError::Io(format!("地址解析失败: {e}")))?
@@ -301,7 +342,7 @@ impl HttpKeepAliveClient {
                     let _ = stream.set_read_timeout(Some(HTTP_TIMEOUT));
                     let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
                     let _ = stream.set_nodelay(true);
-                    return Ok(BufReader::new(stream));
+                    return Ok(BufReader::new(ControllerStream::Tcp(stream)));
                 }
                 Err(e) => last_err = Some(e),
             }
@@ -313,6 +354,15 @@ impl HttpKeepAliveClient {
         ))
     }
 
+    #[cfg(unix)]
+    fn connect_unix(path: &std::path::Path) -> Result<BufReader<ControllerStream>, FetchError> {
+        let stream = std::os::unix::net::UnixStream::connect(path)
+            .map_err(|e| FetchError::Io(format!("无法连接 Unix Socket ({}): {e}", path.display())))?;
+        let _ = stream.set_read_timeout(Some(HTTP_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
+        Ok(BufReader::new(ControllerStream::Unix(stream)))
+    }
+
     pub fn fetch_connections(
         &mut self,
         cfg: &ClashApiConfig,
@@ -322,14 +372,23 @@ impl HttpKeepAliveClient {
             return Err(FetchError::SecurityBlocked(cfg.display_addr()));
         }
 
-        // Reuse connection only if host and port match
-        let need_new = !matches!(
-            self.conn.as_ref(),
-            Some((h, p, _)) if h == &cfg.host && *p == cfg.port
-        );
+        #[cfg(unix)]
+        let target = if let Some(sock) = &cfg.unix_socket {
+            ControllerTarget::Unix(sock.clone())
+        } else {
+            ControllerTarget::Tcp(cfg.host.clone(), cfg.port)
+        };
+        #[cfg(not(unix))]
+        let target = ControllerTarget::Tcp(cfg.host.clone(), cfg.port);
+
+        let need_new = !matches!(self.conn.as_ref(), Some((cur, _)) if cur == &target);
         if need_new {
-            let reader = Self::connect(&cfg.host, cfg.port)?;
-            self.conn = Some((cfg.host.clone(), cfg.port, reader));
+            let reader = match &target {
+                ControllerTarget::Tcp(host, port) => Self::connect_tcp(host, *port)?,
+                #[cfg(unix)]
+                ControllerTarget::Unix(path) => Self::connect_unix(path)?,
+            };
+            self.conn = Some((target, reader));
         }
 
         let mut req = format!(
@@ -341,7 +400,7 @@ impl HttpKeepAliveClient {
         }
         req.push_str("\r\n");
 
-        let reader = &mut self.conn.as_mut().unwrap().2;
+        let reader = &mut self.conn.as_mut().unwrap().1;
         if let Err(e) = reader.get_mut().write_all(req.as_bytes()).and_then(|_| reader.get_mut().flush()) {
             self.close();
             return Err(FetchError::Io(format!("请求发送失败: {e}")));
@@ -581,7 +640,8 @@ fn run_collector_loop(
     let mut http = HttpKeepAliveClient::new();
     let mut last_flush = Instant::now();
     let mut last_cfg_reload = Instant::now() - RETRY_INTERVAL;
-    let mut cfg = read_clash_api_config(&verge_dir);
+    let mut active_verge_dir = verge_dir;
+    let mut cfg = read_clash_api_config(&active_verge_dir);
     let mut db_today_cache: (u64, u64) = (0, 0);
 
     while !stop.load(Ordering::Relaxed) {
@@ -609,7 +669,12 @@ fn run_collector_loop(
         }
 
         if last_cfg_reload.elapsed() >= RETRY_INTERVAL {
-            cfg = read_clash_api_config(&verge_dir);
+            if !active_verge_dir.join("clash-verge.yaml").exists()
+                && !active_verge_dir.join("config.yaml").exists()
+            {
+                active_verge_dir = crate::config::default_clash_verge_dir();
+            }
+            cfg = read_clash_api_config(&active_verge_dir);
             last_cfg_reload = Instant::now();
         }
 
@@ -770,6 +835,7 @@ pub fn run_self_test() -> Result<(), String> {
         secret: "self-test-secret".to_string(),
         allowed_loopback: true,
         raw_controller: format!("127.0.0.1:{port}"),
+        unix_socket: None,
     };
 
     let tmp_db = std::env::temp_dir().join(format!(
@@ -913,6 +979,7 @@ mod tests {
             secret: String::new(),
             allowed_loopback: false,
             raw_controller: "192.168.1.99:9097".to_string(),
+            unix_socket: None,
         };
         assert!(matches!(
             client.fetch_connections(&cfg),
@@ -943,6 +1010,7 @@ mod tests {
             secret: "wrong".to_string(),
             allowed_loopback: true,
             raw_controller: format!("127.0.0.1:{port}"),
+            unix_socket: None,
         };
         let mut client = HttpKeepAliveClient::new();
         assert!(matches!(

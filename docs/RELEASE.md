@@ -7,68 +7,76 @@
 ## 中文
 
 ### 1. 语义化版本号（SemVer 2.0.0）
-本项目采用 **`MAJOR.MINOR.PATCH`** 版本号（例如 `0.1.0`）：
+本项目采用 **`MAJOR.MINOR.PATCH`** 版本号（例如 `0.5.0`）：
 - **`MAJOR`**：不兼容的数据库结构或重大架构变更。
-- **`MINOR`**：向后兼容的新功能（例如新视图、双语、新图表）。
+- **`MINOR`**：向后兼容的新功能（例如新视图、双语、新图表、新平台）。
 - **`PATCH`**：Bug 修复、性能优化、样式调整或打包微调。
 
-**需保持同步的 3 个版本文件**（统一由 `.\scripts\release.ps1` 管理）：
+**需保持同步的 4 个版本文件**（统一由 `scripts/release.ps1` 管理，支持 Windows PowerShell 与跨平台 `pwsh`）：
 1. `desktop/Cargo.toml`（`[package] version`）
 2. `desktop/packaging/installer.nsi`（`!define APP_VERSION`）
 3. `desktop/assets/app.rc`（`FILEVERSION` / `PRODUCTVERSION` / `FileVersion` / `ProductVersion`）
+4. `desktop/packaging/macos/Info.plist`（`CFBundleShortVersionString` / `CFBundleVersion`）
 
-### 2. 本地一键打包（便携版 + NSIS 安装包）
+### 2. 各平台本地打包
 ```powershell
 # 校验版本号与 CHANGELOG 完整性
-.\scripts\release.ps1 -Check
+pwsh -File scripts/release.ps1 -Check
 
-# 编译 Release、跑测试、执行 --self-test 冒烟检测并生成 dist-artifacts/
+# Windows
 .\desktop\scripts\package_windows.ps1
 ```
-若本机未安装 NSIS（`makensis.exe`），脚本会自动跳过安装器或可显式传 `-SkipInstaller`，仍会产出绿色便携包与 `SHA256SUMS.txt`。
+```bash
+# macOS (Apple Silicon / Intel)
+bash desktop/scripts/package_macos.sh --target aarch64-apple-darwin
+bash desktop/scripts/package_macos.sh --target x86_64-apple-darwin
 
-### 3. 标准发版流程（`dev` → `main`）
-```powershell
-# 1. 同步版本号并插入 CHANGELOG 模板
-.\scripts\release.ps1 -Version 0.2.0
-
-# 2. 编辑 CHANGELOG.md 填写 ## [0.2.0] 中英文更新日志
-
-# 3. 校验一致性（CI 也会执行同一校验）
-.\scripts\release.ps1 -Check
-
-# 4. 脱敏检查无个人路径 / 密钥 / *.db 后提交推送至 dev，再快进合并到 main 触发 GitHub Actions 发布
+# Linux (Ubuntu 22.04+ / Debian 12+)
+bash desktop/scripts/package_linux.sh
 ```
 
+### 3. 标准发版流程（`dev` → `main`）
+1. 在 `dev` 分支执行 `pwsh -File scripts/release.ps1 -Version X.Y.Z`。
+2. 在 `CHANGELOG.md` 填写 `## [X.Y.Z]` 中英文更新日志。
+3. 执行 `pwsh -File scripts/release.ps1 -Check` 校验一致性。
+4. 确认 CI（`check-windows` / `check-macos` / `check-linux`）全绿且无敏感信息后，快进合并到 `main` 推送以触发三平台 Release 流水线。
+
 ### 4. 发布产物命名规范
-- `ClashTrafficStats-v<version>-windows-x64-setup.exe`（Windows 双语免提权安装包）
-- `ClashTrafficStats-v<version>-windows-x64-portable.zip`（真绿色便携版，内含 `.portable`）
-- `SHA256SUMS.txt`（全部资产的 SHA-256 校验值）
+- `ClashTrafficStats-v<version>-windows-x64-setup.exe`
+- `ClashTrafficStats-v<version>-windows-x64-portable.zip`
+- `ClashTrafficStats-v<version>-macos-arm64.dmg`
+- `ClashTrafficStats-v<version>-macos-x64.dmg`
+- `ClashTrafficStats-v<version>-linux-x64.deb`
+- `ClashTrafficStats-v<version>-linux-x64-portable.tar.gz`
+- `SHA256SUMS.txt`（全部 6 个资产的统一 SHA-256 校验值）
 
 ---
 
 ## English
 
 ### 1. Semantic Versioning (SemVer 2.0.0)
-This project follows **`MAJOR.MINOR.PATCH`** (e.g. `0.1.0`), managed via `.\scripts\release.ps1` across 3 manifests:
+Managed across 4 manifests via `scripts/release.ps1` (compatible with both Windows PowerShell and cross-platform `pwsh`):
 1. `desktop/Cargo.toml` (`[package] version`)
 2. `desktop/packaging/installer.nsi` (`!define APP_VERSION`)
 3. `desktop/assets/app.rc` (`FILEVERSION` / `PRODUCTVERSION` / `FileVersion` / `ProductVersion`)
+4. `desktop/packaging/macos/Info.plist` (`CFBundleShortVersionString` / `CFBundleVersion`)
 
-### 2. Local Packaging (Portable ZIP + NSIS Installer)
-```powershell
-.\scripts\release.ps1 -Check
-.\desktop\scripts\package_windows.ps1
-```
-If `makensis.exe` is not installed locally, the script skips NSIS installer creation (or pass `-SkipInstaller`) while still producing the portable ZIP and `SHA256SUMS.txt`.
+### 2. Local Packaging
+- **Windows**: `.\desktop\scripts\package_windows.ps1`
+- **macOS**: `bash desktop/scripts/package_macos.sh --target aarch64-apple-darwin` (or `x86_64-apple-darwin`)
+- **Linux**: `bash desktop/scripts/package_linux.sh`
 
 ### 3. Release Workflow (`dev` → `main`)
-1. Run `.\scripts\release.ps1 -Version 0.2.0`.
-2. Fill in `## [0.2.0]` inside `CHANGELOG.md`.
-3. Verify with `.\scripts\release.ps1 -Check`.
-4. Run a privacy scan (no personal paths, secrets, or `*.db`), commit on `dev`, merge fast-forward into `main`, and push to trigger `.github/workflows/release.yml`.
+1. Run `pwsh -File scripts/release.ps1 -Version X.Y.Z` on `dev`.
+2. Fill in `## [X.Y.Z]` inside `CHANGELOG.md`.
+3. Verify with `pwsh -File scripts/release.ps1 -Check`.
+4. After `check-windows`, `check-macos`, and `check-linux` pass and privacy checks succeed, fast-forward merge `dev` into `main` and push to trigger `.github/workflows/release.yml`.
 
 ### 4. Release Assets
-- `ClashTrafficStats-v<version>-windows-x64-setup.exe` — Bilingual per-user NSIS installer.
-- `ClashTrafficStats-v<version>-windows-x64-portable.zip` — True portable ZIP (contains `.portable`).
-- `SHA256SUMS.txt` — SHA-256 checksums for all published assets.
+- `ClashTrafficStats-v<version>-windows-x64-setup.exe`
+- `ClashTrafficStats-v<version>-windows-x64-portable.zip`
+- `ClashTrafficStats-v<version>-macos-arm64.dmg`
+- `ClashTrafficStats-v<version>-macos-x64.dmg`
+- `ClashTrafficStats-v<version>-linux-x64.deb`
+- `ClashTrafficStats-v<version>-linux-x64-portable.tar.gz`
+- `SHA256SUMS.txt`

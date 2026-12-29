@@ -3,6 +3,163 @@ use std::path::Path;
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE_NAME: &str = "ClashTrafficStats";
 const LEGACY_VALUE_NAME: &str = "ClashTrafficStatsDesktop";
+#[allow(dead_code)]
+const MACOS_AGENT_LABEL: &str = "io.github.ltand.clash-traffic-stats";
+
+#[allow(dead_code)]
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[allow(dead_code)]
+fn xml_unescape(s: &str) -> String {
+    s.replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
+#[allow(dead_code)]
+pub fn build_macos_launch_agent_plist(exe: &Path) -> String {
+    let exe_esc = xml_escape(&exe.to_string_lossy());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{MACOS_AGENT_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{exe_esc}</string>
+        <string>--minimized</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
+"#
+    )
+}
+
+#[allow(dead_code)]
+pub fn plist_matches_exe(plist_xml: &str, current_exe: &Path) -> bool {
+    let Some(run_idx) = plist_xml.find("<key>RunAtLoad</key>") else {
+        return false;
+    };
+    let after_run = plist_xml[run_idx + "<key>RunAtLoad</key>".len()..].trim_start();
+    if !after_run.starts_with("<true/>") {
+        return false;
+    }
+    let Some(args_idx) = plist_xml.find("<key>ProgramArguments</key>") else {
+        return false;
+    };
+    let after_args = &plist_xml[args_idx + "<key>ProgramArguments</key>".len()..];
+    let Some(arr_start) = after_args.find("<array>") else {
+        return false;
+    };
+    let Some(arr_end) = after_args[arr_start..].find("</array>") else {
+        return false;
+    };
+    let arr_body = &after_args[arr_start + "<array>".len()..arr_start + arr_end];
+    let mut values = Vec::new();
+    let mut cursor = arr_body;
+    while let Some(s_start) = cursor.find("<string>") {
+        let rest = &cursor[s_start + "<string>".len()..];
+        let Some(s_end) = rest.find("</string>") else {
+            return false;
+        };
+        values.push(xml_unescape(rest[..s_end].trim()));
+        cursor = &rest[s_end + "</string>".len()..];
+    }
+    let cur = current_exe.to_string_lossy();
+    values.first().map(String::as_str) == Some(cur.as_ref())
+        && values.iter().any(|v| v == "--minimized")
+}
+
+#[allow(dead_code)]
+fn escape_desktop_exec_arg(raw: &str) -> String {
+    if !raw.contains([' ', '\t', '"', '\\', '$', '`']) {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        if matches!(ch, '"' | '\\' | '$' | '`') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out.push('"');
+    out
+}
+
+#[allow(dead_code)]
+pub fn build_linux_desktop_entry(exe: &Path) -> String {
+    let exec_path = escape_desktop_exec_arg(&exe.to_string_lossy());
+    format!(
+        "[Desktop Entry]\n\
+         Type=Application\n\
+         Name=Clash Traffic Stats\n\
+         Name[zh_CN]=Clash 流量统计\n\
+         Exec={exec_path} --minimized\n\
+         Icon=clash-traffic-stats\n\
+         Terminal=false\n\
+         X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+#[allow(dead_code)]
+pub fn desktop_entry_matches_exe(content: &str, current_exe: &Path) -> bool {
+    let mut exec_line: Option<&str> = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("Hidden=true")
+            || trimmed.eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+        {
+            return false;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Exec=") {
+            exec_line = Some(rest.trim());
+        }
+    }
+    let Some(exec) = exec_line else {
+        return false;
+    };
+    let (exe_part, args_part) = if let Some(rest) = exec.strip_prefix('"') {
+        let mut unescaped = String::new();
+        let mut chars = rest.char_indices();
+        let mut end_idx = None;
+        while let Some((idx, ch)) = chars.next() {
+            if ch == '\\' {
+                if let Some((_, next_ch)) = chars.next() {
+                    unescaped.push(next_ch);
+                }
+            } else if ch == '"' {
+                end_idx = Some(idx + 1);
+                break;
+            } else {
+                unescaped.push(ch);
+            }
+        }
+        let Some(end) = end_idx else {
+            return false;
+        };
+        (unescaped, &rest[end..])
+    } else {
+        match exec.split_once(char::is_whitespace) {
+            Some((head, tail)) => (head.to_string(), tail),
+            None => (exec.to_string(), ""),
+        }
+    };
+    exe_part == current_exe.to_string_lossy().as_ref()
+        && args_part.split_whitespace().any(|tok| tok == "--minimized")
+}
 
 /// Returns true only when the registry Run command line points to `current_exe`.
 pub fn command_matches_exe(reg_value: &str, current_exe: &Path) -> bool {
@@ -158,14 +315,115 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
     result
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn macos_plist_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|h| {
+            std::path::PathBuf::from(h)
+                .join("Library")
+                .join("LaunchAgents")
+                .join(format!("{MACOS_AGENT_LABEL}.plist"))
+        })
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_autostart_enabled() -> bool {
+    let Some(plist_path) = macos_plist_path() else {
+        return false;
+    };
+    let Ok(current_exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Ok(content) = std::fs::read_to_string(&plist_path) else {
+        return false;
+    };
+    plist_matches_exe(&content, &current_exe)
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    let plist_path = macos_plist_path().ok_or_else(|| "无法确定 HOME 目录".to_string())?;
+    if enabled {
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
+        if let Some(parent) = plist_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("无法创建 LaunchAgents 目录: {e}"))?;
+        }
+        let xml = build_macos_launch_agent_plist(&exe);
+        std::fs::write(&plist_path, xml).map_err(|e| format!("写入 LaunchAgent 失败: {e}"))
+    } else {
+        match std::fs::remove_file(&plist_path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("移除 LaunchAgent 失败: {e}")),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_autostart_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| std::path::PathBuf::from(h).join(".config"))
+        })
+        .map(|cfg| cfg.join("autostart").join("clash-traffic-stats.desktop"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_autostart_exe() -> Result<std::path::PathBuf, String> {
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        return Ok(std::path::PathBuf::from(appimage));
+    }
+    std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_autostart_enabled() -> bool {
+    let Some(path) = linux_autostart_path() else {
+        return false;
+    };
+    let Ok(exe) = linux_autostart_exe() else {
+        return false;
+    };
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    desktop_entry_matches_exe(&content, &exe)
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    let path = linux_autostart_path().ok_or_else(|| "无法确定 XDG_CONFIG_HOME/HOME 目录".to_string())?;
+    if enabled {
+        let exe = linux_autostart_exe()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("无法创建 autostart 目录: {e}"))?;
+        }
+        let content = build_linux_desktop_entry(&exe);
+        std::fs::write(&path, content).map_err(|e| format!("写入 autostart .desktop 失败: {e}"))
+    } else {
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("移除 autostart .desktop 失败: {e}")),
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn is_autostart_enabled() -> bool {
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn set_autostart(_enabled: bool) -> Result<(), String> {
-    Err("仅支持 Windows 开机自启".to_string())
+    Err("当前平台暂不支持开机自启".to_string())
 }
 
 pub fn toggle_autostart() -> Result<bool, String> {
@@ -206,5 +464,27 @@ mod tests {
             r#""C:\Apps\ClashTrafficStats\ClashTrafficStats.exe"#,
             current
         ));
+    }
+
+    #[test]
+    fn macos_launch_agent_plist_roundtrip_and_xml_escaping() {
+        let exe = Path::new("/Applications/Clash & Stats.app/Contents/MacOS/clash-traffic-stats-desktop");
+        let plist = build_macos_launch_agent_plist(exe);
+        assert!(plist.contains("&amp;"));
+        assert!(plist_matches_exe(&plist, exe));
+        assert!(!plist_matches_exe(&plist, Path::new("/Applications/Other.app/Contents/MacOS/clash-traffic-stats-desktop")));
+        assert!(!plist_matches_exe(&plist.replace("<true/>", "<false/>"), exe));
+    }
+
+    #[test]
+    fn linux_desktop_entry_roundtrip_and_quoting() {
+        let exe = Path::new("/opt/Clash Stats/clash-traffic-stats");
+        let desktop = build_linux_desktop_entry(exe);
+        assert!(desktop_entry_matches_exe(&desktop, exe));
+        assert!(!desktop_entry_matches_exe(&desktop, Path::new("/usr/bin/clash-traffic-stats")));
+        assert!(!desktop_entry_matches_exe(&format!("{desktop}Hidden=true\n"), exe));
+        assert!(!desktop_entry_matches_exe(&desktop.replace("enabled=true", "enabled=false"), exe));
+        let simple = Path::new("/usr/bin/clash-traffic-stats");
+        assert!(desktop_entry_matches_exe(&build_linux_desktop_entry(simple), simple));
     }
 }

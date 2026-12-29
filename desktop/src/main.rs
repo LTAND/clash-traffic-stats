@@ -104,12 +104,28 @@ fn main() {
     let shared_lang_for_loop = Arc::clone(&shared_lang);
     let start_minimized = opts.minimized;
 
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(move |cx| {
+    let db_for_reopen = db_path.clone();
+    let lang_for_reopen = Arc::clone(&shared_lang);
+    let coll_for_reopen = Arc::clone(&collector);
+
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    app.on_reopen(move |cx| {
+        open_or_focus_window(
+            db_for_reopen.clone(),
+            is_portable,
+            Arc::clone(&lang_for_reopen),
+            Arc::clone(&coll_for_reopen),
+            cx,
+        );
+    });
+    app.run(move |cx| {
             gpui_kit::init(cx);
 
             let tray = TrayController::new(autostart::is_autostart_enabled(), initial_lang).ok();
+            if tray.is_some() {
+                // Keep running in the system tray when the main window is closed.
+                cx.set_quit_mode(QuitMode::Explicit);
+            }
 
             if !start_minimized {
                 open_or_focus_window(

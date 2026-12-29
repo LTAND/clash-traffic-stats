@@ -5,15 +5,15 @@
 <h1 align="center">Clash Traffic Stats</h1>
 
 <p align="center">
-  Lightweight native Windows desktop client (Rust + Longbridge <code>gpui-kit</code> + bundled SQLite WAL)<br/>
-  Track daily, weekly, and monthly proxy vs. direct traffic per app and domain, with one-click Clash rule copy.
+  Lightweight native cross-platform desktop client (Rust + Longbridge <code>gpui-kit</code> + bundled SQLite WAL)<br/>
+  Available for <strong>Windows / macOS / Linux</strong> — track daily, weekly, and monthly proxy vs. direct traffic per app and domain.
 </p>
 
 <p align="center">
   <a href="https://github.com/LTAND/clash-traffic-stats/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="https://github.com/LTAND/clash-traffic-stats/releases/latest"><img src="https://img.shields.io/github/v/release/LTAND/clash-traffic-stats?include_prereleases&amp;label=release" alt="Latest Release" /></a>
-  <a href="https://github.com/LTAND/clash-traffic-stats/actions/workflows/ci.yml"><img src="https://github.com/LTAND/clash-traffic-stats/actions/workflows/ci.yml/badge.svg" alt="CI Status" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D4.svg" alt="Platform: Windows x64" />
+  <a href="https://github.com/LTAND/clash-traffic-stats/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Windows%20%7C%20macOS%20%7C%20Linux-2563EB.svg" alt="CI Platforms" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64%2Fx64%20%7C%20Linux%20x64-059669.svg" alt="Platforms" />
 </p>
 
 <p align="center">
@@ -32,14 +32,16 @@
 
 ## Key Features
 
-- **Native Performance**: GPU-accelerated UI built with Rust + Longbridge `gpui-kit 1.1.0` and bundled `rusqlite` (WAL mode) — **no Python or browser required**.
+- **Native Performance**: GPU-accelerated UI built with Rust + Longbridge `gpui-kit 1.1.0` (Windows D3D11 / macOS Metal / Linux Vulkan) and bundled `rusqlite` (WAL mode) — **no Python or browser required**.
+- **Native Cross-Platform Integration**:
+  - **Windows**: Win32 single-instance mutex, Registry silent autostart, WinHTTP update checker, PE version metadata labels.
+  - **macOS**: `flock` + Unix Socket single-instance IPC, `LaunchAgent` autostart, `.app` `Info.plist` labels, auto-support for Clash Verge Unix Socket controllers, Dock reopen.
+  - **Linux**: `flock` + Unix Socket single-instance IPC, XDG autostart, `.desktop` labels, pure-Rust D-Bus `ksni` tray icon (no GTK main-loop conflict), AppImage `.portable` anchor support.
 - **Clear Color Semantics**: **Blue** = Proxy traffic (uses proxy quota), **Green** = Direct traffic (bypass). KPI Card 3 features a live interactive `PieChart` donut paired with color-coded legend dots.
-- **Multi-Day Stacked Bar Chart Drill-Down**: Switch preset ranges (**Today / This Week / Last 7 Days / This Month / Last 30 Days / All**); click any daily bar to filter KPI cards, the donut chart, and app/domain rankings to that single day, with a one-click reset pill and table action to return to the active range.
-- **Variable-Height Virtualized Table**: Comfortable `50px` main rows and compact `32px` expanded domain sub-rows with continuous tree connectors, **Expand All / Collapse All**, column sorting, search, and traffic filters.
-- **One-Click Clash Rules**: Copy standard `PROCESS-NAME`, `DOMAIN`, or `IP-CIDR` `DIRECT` / `REJECT` rules straight to your clipboard.
-- **Bilingual UI & Themes**: Toggle **`中文 / EN`** (updates both UI and live Windows tray menu/tooltip) and light/dark mode from the title bar; language preference persists in `settings.json`.
-- **Built-in Usage Guide**: Open the **Guide** side sheet for quick-start steps, color legend, detected API controller, storage mode badge, and one-click DB path copy.
-- **Local-Only Privacy & Security**: 100% local SQLite storage with zero telemetry or cloud upload. The collector strictly enforces loopback endpoints (`127.0.0.1` / `localhost` / `::1`) and skips `REJECT` connections.
+- **Multi-Day Stacked Bar Chart Drill-Down**: Switch preset ranges (**Today / This Week / Last 7 Days / This Month / Last 30 Days / All**); click any daily bar to filter KPI cards, donut chart, and rankings to that single day.
+- **Variable-Height Virtualized Table**: `50px` main rows and `32px` expanded domain sub-rows with continuous tree connectors, **Expand All / Collapse All**, sorting, search, filters, and one-click Clash rule copy.
+- **Bilingual UI & Themes**: Toggle **`中文 / EN`** (updates both UI and live tray menu/tooltip) and light/dark mode; persists in `settings.json`.
+- **Local-Only Privacy & Security**: 100% local SQLite storage with zero telemetry or cloud upload. Strictly enforces loopback endpoints (`127.0.0.1` / `localhost` / `::1` or local `external-controller-unix`) and skips `REJECT` connections.
 
 ---
 
@@ -57,79 +59,65 @@
 
 Download the latest binaries from **[GitHub Releases](https://github.com/LTAND/clash-traffic-stats/releases/latest)**:
 
-| Package | Best For | Data Directory |
-| :--- | :--- | :--- |
-| `ClashTrafficStats-vX.Y.Z-windows-x64-setup.exe` | Standard per-user install (no admin required, bilingual NSIS wizard) | `%LOCALAPPDATA%\ClashTrafficStats\` (preserved on upgrade/uninstall) |
-| `ClashTrafficStats-vX.Y.Z-windows-x64-portable.zip` | True portable mode (includes `.portable` marker, extract & run) | `./traffic.db` and `./settings.json` beside the executable |
+| Platform | Package | Best For | Default Data Directory |
+| :--- | :--- | :--- | :--- |
+| Windows x64 | `ClashTrafficStats-vX.Y.Z-windows-x64-setup.exe` | Standard per-user install (bilingual NSIS wizard) | `%LOCALAPPDATA%\ClashTrafficStats\` |
+| Windows x64 | `ClashTrafficStats-vX.Y.Z-windows-x64-portable.zip` | True portable ZIP (`.portable` marker) | `./traffic.db` & `./settings.json` beside exe |
+| macOS Apple Silicon | `ClashTrafficStats-vX.Y.Z-macos-arm64.dmg` | M1/M2/M3/M4 drag-to-Applications DMG | `~/Library/Application Support/ClashTrafficStats/` |
+| macOS Intel | `ClashTrafficStats-vX.Y.Z-macos-x64.dmg` | Intel Mac drag-to-Applications DMG | `~/Library/Application Support/ClashTrafficStats/` |
+| Linux x64 | `ClashTrafficStats-vX.Y.Z-linux-x64.deb` | Ubuntu 22.04+ / Debian 12+ / Mint / Deepin | `~/.local/share/ClashTrafficStats/` |
+| Linux x64 | `ClashTrafficStats-vX.Y.Z-linux-x64-portable.tar.gz` | All distros portable tarball (`.portable` marker) | `./traffic.db` & `./settings.json` in folder |
 
 > [!NOTE]
-> **Windows SmartScreen & SHA-256 Verification**  
-> Release binaries are currently unsigned (no commercial code-signing certificate), so Windows Defender SmartScreen may display *"Windows protected your PC"* on first launch. After downloading from the official Releases page and verifying the checksum against `SHA256SUMS.txt`, click **More info → Run anyway** (or build from source below).
->
-> ```powershell
-> Get-FileHash .\ClashTrafficStats-vX.Y.Z-windows-x64-portable.zip -Algorithm SHA256
-> # Compare with SHA256SUMS.txt on the GitHub Release page
-> ```
+> **Unsigned Open-Source Builds**
+> - **Windows SmartScreen**: Verify `SHA256SUMS.txt` and click **More info → Run anyway**.
+> - **macOS Gatekeeper**: Ad-hoc signed builds are not notarized by Apple. Drag the app into `/Applications` and run once:
+>   ```bash
+>   xattr -cr "/Applications/Clash Traffic Stats.app"
+>   ```
 
 ---
 
 ## Quick Start
 
-### 1. Enable Clash Verge External Controller
-Open **Clash Verge → Settings → External Controller**, make sure it is enabled and saved (default `127.0.0.1:9097`). The client automatically reads the endpoint and secret and polls every 2 seconds.
+### 1. Connect to Clash Verge External Controller
+Open **Clash Verge → Settings → External Controller** and enable it (default `127.0.0.1:9097`; on macOS/Linux, `external-controller-unix` is also auto-detected). The collector polls every 2 seconds with zero manual secret setup.
 
-### 2. Storage Modes
-- **Portable Mode (Portable ZIP)**: Contains a `.portable` marker file; stores `traffic.db` and `settings.json` beside the executable.
-- **Installed Mode (NSIS Setup)**: Per-user install under `%LOCALAPPDATA%\Programs\ClashTrafficStats`; stores data in `%LOCALAPPDATA%\ClashTrafficStats\` and preserves history across upgrades and uninstalls.
-
-### 3. CLI Flags
-- `--minimized` — Start silently in the system tray.
-- `--db <path>` (or `CLASH_STATS_DB` env var) — Override database file path.
-- `--self-test` — Run end-to-end self-test and exit.
-- `--quit` — Gracefully shut down any running instance.
+### 2. Tray Behavior & CLI Flags
+- Closing the window hides it to the system tray (on macOS, clicking the Dock icon reopens it). Right-click the tray icon → **Quit** to exit completely.
+- CLI flags: `--minimized`, `--db <path>`, `--self-test`, `--quit`. Environment variables: `CLASH_STATS_DB`, `CLASH_VERGE_DIR`.
 
 ---
 
 ## Build & Package
 
+### Common
+```bash
+python3 desktop/scripts/generate_brand_assets.py
+pwsh -File scripts/release.ps1 -Check
+```
+
+### Windows
 ```powershell
-# 1. Regenerate unified brand assets (Python stdlib only)
-python desktop\scripts\generate_brand_assets.py
-
-# 2. Precompile GPUI DXBC shaders (first time or after gpui upgrades)
 python desktop\scripts\compile_shaders.py
-
-# 3. Run unit tests
 cargo test --manifest-path desktop\Cargo.toml
-
-# 4. Validate version consistency & CHANGELOG
-.\scripts\release.ps1 -Check
-
-# 5. Build, test, smoke-check, and package Windows artifacts + SHA256SUMS.txt
 .\desktop\scripts\package_windows.ps1
 ```
 
----
+### macOS
+```bash
+bash desktop/scripts/package_macos.sh --target aarch64-apple-darwin
+# Or Intel:
+bash desktop/scripts/package_macos.sh --target x86_64-apple-darwin
+```
 
-## Repository Layout
+### Linux (Ubuntu 22.04+)
+```bash
+sudo apt-get install -y --no-install-recommends \
+  pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libwayland-dev libvulkan-dev libdbus-1-dev
 
-```text
-assets/brand/             # Unified brand logo (SVG / 256px PNG)
-assets/screenshots/       # Sanitized light/dark UI screenshots (README)
-desktop/                  # Rust + gpui-kit native Windows desktop client
-  assets/                 # Embedded assets (logo.svg / icon.ico / tray-32.rgba / app.rc)
-  packaging/installer.nsi # Bilingual per-user NSIS installer script
-  scripts/                # Asset generator, shader compiler, hot reload, and packager
-  src/                    # Collector, SQLite, i18n, settings, and UI modules
-scripts/release.ps1       # Version sync and validation script
-.github/
-  ISSUE_TEMPLATE/         # Bilingual Bug / Feature issue forms
-  PULL_REQUEST_TEMPLATE.md
-  workflows/              # CI gate (ci.yml) and release workflow (release.yml)
-docs/RELEASE.md           # Bilingual release & packaging guide
-LICENSE                   # MIT License
-CONTRIBUTING.md           # Contributor guide
-SECURITY.md               # Security policy & vulnerability reporting
+bash desktop/scripts/package_linux.sh
 ```
 
 ---
@@ -137,5 +125,5 @@ SECURITY.md               # Security policy & vulnerability reporting
 ## License & Contributing
 
 - **License**: Released under the [MIT License](LICENSE).
-- **Contributing**: Issues and Pull Requests are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
-- **Security**: Please do not disclose vulnerabilities in public Issues — follow [SECURITY.md](SECURITY.md) to report privately via GitHub Security Advisories.
+- **Contributing**: See [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Security**: Follow [SECURITY.md](SECURITY.md) for private vulnerability reports.

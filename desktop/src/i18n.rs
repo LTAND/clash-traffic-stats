@@ -339,6 +339,20 @@ pub struct UiTexts {
     pub url_blocked_prefix: &'static str,
 }
 
+#[cfg(target_os = "windows")]
+const GUIDE_MODE_INSTALLED_ZH: &str = "安装模式 (%LOCALAPPDATA%)";
+#[cfg(target_os = "macos")]
+const GUIDE_MODE_INSTALLED_ZH: &str = "安装模式 (~/Library/Application Support)";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const GUIDE_MODE_INSTALLED_ZH: &str = "安装模式 (~/.local/share)";
+
+#[cfg(target_os = "windows")]
+const GUIDE_MODE_INSTALLED_EN: &str = "Installed (%LOCALAPPDATA%)";
+#[cfg(target_os = "macos")]
+const GUIDE_MODE_INSTALLED_EN: &str = "Installed (~/Library/Application Support)";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const GUIDE_MODE_INSTALLED_EN: &str = "Installed (~/.local/share)";
+
 static ZH_TEXTS: UiTexts = UiTexts {
     app_title: "Clash 应用与域名流量统计",
     status_starting: "连接中...",
@@ -413,7 +427,7 @@ static ZH_TEXTS: UiTexts = UiTexts {
 
     guide_title: "使用指南",
     guide_mode_portable: "便携模式 (.portable)",
-    guide_mode_installed: "安装模式 (%LOCALAPPDATA%)",
+    guide_mode_installed: GUIDE_MODE_INSTALLED_ZH,
     guide_s1_title: "1. 快速开始与 Clash Verge 连接",
     guide_s1_body: "本客户端会自动读取 Clash Verge 的外部控制地址与密钥（默认 127.0.0.1:9097），无需额外安装 Python。若右上角状态提示“等待 API”，请在 Clash Verge → 设置 → 外部控制 中开启并保存。",
     guide_s1_controller_label: "当前探测地址",
@@ -514,7 +528,7 @@ static EN_TEXTS: UiTexts = UiTexts {
 
     guide_title: "Usage Guide",
     guide_mode_portable: "Portable (.portable)",
-    guide_mode_installed: "Installed (%LOCALAPPDATA%)",
+    guide_mode_installed: GUIDE_MODE_INSTALLED_EN,
     guide_s1_title: "1. Quick Start & Clash Verge Setup",
     guide_s1_body: "This desktop client auto-reads Clash Verge's external controller and secret (default 127.0.0.1:9097) with no Python required. If status shows Waiting API, enable External Controller in Clash Verge → Settings and save.",
     guide_s1_controller_label: "Detected controller",

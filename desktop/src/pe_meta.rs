@@ -137,15 +137,135 @@ const APP_LABELS: &[(&str, &str)] = &[
     ("bingkeyboardupdater.exe", "必应输入法更新"),
     ("radeonsoftware.exe", "AMD 显卡驱动软件"),
     ("onedrive.exe", "OneDrive 网盘"),
+    // macOS / Linux 常见进程名
+    ("google chrome", "Google Chrome 浏览器"),
+    ("google chrome helper", "Google Chrome 辅助进程"),
+    ("safari", "Safari 浏览器"),
+    ("com.apple.webkit.networking", "Safari / WebKit 网络服务"),
+    ("arc", "Arc 浏览器"),
+    ("chromium", "Chromium 浏览器"),
+    ("firefox-bin", "Firefox 火狐浏览器"),
+    ("code helper", "VS Code 辅助进程"),
+    ("cursor helper", "Cursor 辅助进程"),
+    ("electron", "Electron 应用"),
+    ("python3", "Python 3"),
+    ("curl", "curl 命令行工具"),
+    ("wget", "wget 下载工具"),
+    ("ssh", "SSH 客户端"),
+    ("brew", "Homebrew 包管理器"),
+    ("apt-http", "APT 包管理器"),
+    ("pacman", "Pacman 包管理器"),
+    ("systemd-resolved", "systemd DNS 解析服务"),
+    ("networkmanager", "NetworkManager 网络服务"),
+    ("nsurlsessiond", "macOS 网络传输服务"),
+    ("apsd", "Apple 推送通知服务"),
+    ("cloudd", "iCloud 云同步服务"),
+    ("trustd", "Apple 证书校验服务"),
+    ("mdnsresponder", "macOS DNS 响应服务"),
+    ("lark", "飞书 (Lark)"),
+    ("tencentmeeting", "腾讯会议"),
+    ("neteasemusic", "网易云音乐"),
+    ("baidunetdisk", "百度网盘"),
+    ("qbittorrent", "qBittorrent 下载器"),
+    ("transmission-gtk", "Transmission 下载器"),
+    ("transmission-qt", "Transmission 下载器"),
     ("system / unknown", "系统 / 未知进程"),
 ];
 
 pub fn lookup_builtin_label(app: &str) -> Option<&'static str> {
     let low = app.trim().to_lowercase();
-    APP_LABELS
-        .iter()
-        .find(|(k, _)| *k == low)
-        .map(|(_, label)| *label)
+    if let Some((_, label)) = APP_LABELS.iter().find(|(k, _)| *k == low) {
+        return Some(*label);
+    }
+    if !low.ends_with(".exe") {
+        let with_exe = format!("{low}.exe");
+        if let Some((_, label)) = APP_LABELS.iter().find(|(k, _)| *k == with_exe) {
+            return Some(*label);
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+pub fn extract_plist_bundle_name(plist_xml: &str) -> Option<String> {
+    for key in ["CFBundleDisplayName", "CFBundleName"] {
+        let marker = format!("<key>{key}</key>");
+        let Some(idx) = plist_xml.find(&marker) else {
+            continue;
+        };
+        let after = plist_xml[idx + marker.len()..].trim_start();
+        let Some(rest) = after.strip_prefix("<string>") else {
+            continue;
+        };
+        let Some(end) = rest.find("</string>") else {
+            continue;
+        };
+        let val = rest[..end].trim();
+        if !val.is_empty() {
+            return Some(val.chars().take(80).collect());
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
+pub fn extract_desktop_entry_name(desktop_ini: &str) -> Option<(String, String)> {
+    let mut in_main = false;
+    let mut exec_bin: Option<String> = None;
+    let mut name_zh: Option<String> = None;
+    let mut name_fallback: Option<String> = None;
+
+    for raw in desktop_ini.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            if in_main {
+                break;
+            }
+            in_main = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_main {
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key {
+            "Exec" => {
+                let token = if let Some(rest) = val.strip_prefix('"') {
+                    rest.split('"').next().unwrap_or("")
+                } else {
+                    val.split_whitespace().next().unwrap_or("")
+                };
+                if let Some(base) = token.rsplit('/').next()
+                    && !base.is_empty()
+                {
+                    exec_bin = Some(base.to_ascii_lowercase());
+                }
+            }
+            "Name[zh_CN]" | "Name[zh]" => {
+                if name_zh.is_none() {
+                    name_zh = Some(val.chars().take(80).collect());
+                }
+            }
+            "Name" => {
+                name_fallback = Some(val.chars().take(80).collect());
+            }
+            _ => {}
+        }
+    }
+
+    let bin = exec_bin?;
+    let name = name_zh.or(name_fallback)?;
+    Some((bin, name))
 }
 
 pub fn resolve_app_label(app: &str, app_meta: &HashMap<String, String>) -> String {
@@ -249,7 +369,79 @@ pub fn read_pe_description(exe_path: &str) -> Option<String> {
     None
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn read_pe_description(exe_path: &str) -> Option<String> {
+    if exe_path.is_empty() {
+        return None;
+    }
+    let mut app_bundle: Option<&Path> = None;
+    for anc in Path::new(exe_path).ancestors() {
+        if anc
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+        {
+            app_bundle = Some(anc);
+        }
+    }
+    let app_dir = app_bundle?;
+    let plist_path = app_dir.join("Contents").join("Info.plist");
+    if let Ok(content) = std::fs::read_to_string(&plist_path)
+        && let Some(name) = extract_plist_bundle_name(&content)
+    {
+        return Some(name);
+    }
+    app_dir
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_pe_description(exe_path: &str) -> Option<String> {
+    use std::sync::OnceLock;
+
+    static DESKTOP_INDEX: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let index = DESKTOP_INDEX.get_or_init(|| {
+        let mut map = HashMap::new();
+        let mut dirs = vec![std::path::PathBuf::from("/usr/share/applications")];
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            dirs.push(
+                std::path::PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("applications"),
+            );
+        }
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                    continue;
+                }
+                let Ok(raw) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                if let Some((bin, name)) = extract_desktop_entry_name(&raw) {
+                    map.entry(bin).or_insert(name);
+                }
+            }
+        }
+        map
+    });
+
+    let base = Path::new(exe_path)
+        .file_name()
+        .and_then(|n| n.to_str())?
+        .to_ascii_lowercase();
+    index.get(&base).cloned()
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn read_pe_description(_exe_path: &str) -> Option<String> {
     None
 }
@@ -277,6 +469,7 @@ mod tests {
         assert_eq!(read_pe_description(""), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn reads_description_from_windows_system_exe() {
         // Negative / sanity: cmd.exe exists on Windows and has version info
@@ -285,5 +478,25 @@ mod tests {
         let desc = read_pe_description(&cmd_path);
         assert!(desc.is_some(), "expected PE description for {cmd_path}");
         assert!(!desc.unwrap().is_empty());
+    }
+
+    #[test]
+    fn resolves_extensionless_unix_labels_and_parses_plist_desktop_meta() {
+        let meta = HashMap::new();
+        assert_eq!(resolve_app_label("chrome", &meta), "Google Chrome 浏览器");
+        assert_eq!(resolve_app_label("safari", &meta), "Safari 浏览器");
+        assert_eq!(resolve_app_label("firefox", &meta), "Firefox 火狐浏览器");
+
+        let plist = r#"<dict><key>CFBundleName</key><string>ShortApp</string><key>CFBundleDisplayName</key><string>My Display App</string></dict>"#;
+        assert_eq!(
+            extract_plist_bundle_name(plist),
+            Some("My Display App".to_string())
+        );
+
+        let desktop = "[Desktop Entry]\nName=Demo App\nName[zh_CN]=示例应用\nExec=/usr/bin/demo-app %U\n[Desktop Action New]\nName=New Window\n";
+        assert_eq!(
+            extract_desktop_entry_name(desktop),
+            Some(("demo-app".to_string(), "示例应用".to_string()))
+        );
     }
 }

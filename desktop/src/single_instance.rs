@@ -22,11 +22,81 @@ pub enum AcquireResult {
 }
 
 pub struct SingleInstanceGuard {
+    #[cfg(windows)]
     mutex_handle: isize,
+    #[cfg(windows)]
     activate_event_handle: isize,
+    #[cfg(windows)]
     quit_event_handle: isize,
+    #[cfg(unix)]
+    _lock_file: std::fs::File,
+    #[cfg(unix)]
+    sock_path: std::path::PathBuf,
     stop: Arc<AtomicBool>,
     watcher: Option<JoinHandle<()>>,
+}
+
+#[allow(dead_code)]
+fn sanitize_ipc_tag(raw: &str) -> String {
+    let trimmed = raw.strip_prefix("Local\\").unwrap_or(raw);
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.len() <= 42 {
+        return cleaned;
+    }
+    // FNV-1a 64-bit hash keeps socket filenames unique and well under macOS SUN_LEN (104 bytes).
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in trimmed.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{}-{hash:016x}", &cleaned[..24])
+}
+
+#[cfg(unix)]
+fn unix_ipc_dir() -> std::path::PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let base = if cfg!(target_os = "macos") {
+        std::env::var_os("TMPDIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+            .join("clash-traffic-stats")
+    } else {
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .map(|d| d.join("clash-traffic-stats"))
+            .unwrap_or_else(|| {
+                let uid = unsafe { libc::geteuid() };
+                std::path::PathBuf::from(format!("/tmp/clash-traffic-stats-{uid}"))
+            })
+    };
+
+    let _ = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&base);
+    base
+}
+
+#[cfg(unix)]
+fn unix_lock_path(mutex_name: &str) -> std::path::PathBuf {
+    unix_ipc_dir().join(format!("{}.lock", sanitize_ipc_tag(mutex_name)))
+}
+
+#[cfg(unix)]
+fn unix_socket_path(event_name: &str) -> std::path::PathBuf {
+    unix_ipc_dir().join(format!("{}.sock", sanitize_ipc_tag(event_name)))
 }
 
 #[cfg(windows)]
@@ -51,7 +121,20 @@ pub fn signal_quit_named(event_name: &str) -> bool {
     true
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn signal_quit_named(event_name: &str) -> bool {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let sock_path = unix_socket_path(event_name);
+    let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+        return false;
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    stream.write_all(b"QUIT\n").and_then(|_| stream.flush()).is_ok()
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn signal_quit_named(_event_name: &str) -> bool {
     false
 }
@@ -83,6 +166,17 @@ pub fn signal_quit_and_wait(timeout: Duration) -> bool {
         let start = Instant::now();
         while start.elapsed() < timeout {
             if !is_event_present(QUIT_EVENT_NAME) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    #[cfg(unix)]
+    {
+        let sock_path = unix_socket_path(QUIT_EVENT_NAME);
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if !sock_path.exists() || std::os::unix::net::UnixStream::connect(&sock_path).is_err() {
                 break;
             }
             thread::sleep(Duration::from_millis(50));
@@ -177,19 +271,91 @@ impl SingleInstanceGuard {
         })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     pub fn try_acquire_named(
-        _mutex_name: &str,
+        mutex_name: &str,
         _activate_event_name: &str,
-        _quit_event_name: &str,
-        _cmd_tx: Option<Sender<AppCommand>>,
+        quit_event_name: &str,
+        cmd_tx: Option<Sender<AppCommand>>,
     ) -> AcquireResult {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        use std::os::unix::io::AsRawFd;
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        let lock_path = unix_lock_path(mutex_name);
+        let sock_path = unix_socket_path(quit_event_name);
+
+        let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+        else {
+            return AcquireResult::AlreadyRunning;
+        };
+
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                let _ = stream.write_all(b"ACTIVATE\n");
+                let _ = stream.flush();
+            }
+            return AcquireResult::AlreadyRunning;
+        }
+
+        let _ = std::fs::remove_file(&sock_path);
+        let stop = Arc::new(AtomicBool::new(false));
+        let watcher = if let Ok(listener) = UnixListener::bind(&sock_path) {
+            let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+            let stop_clone = Arc::clone(&stop);
+            Some(thread::spawn(move || {
+                for incoming in listener.incoming() {
+                    if stop_clone.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(stream) = incoming else {
+                        continue;
+                    };
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                    let mut line = String::new();
+                    let mut reader = BufReader::new(stream);
+                    if reader.read_line(&mut line).is_err() {
+                        continue;
+                    }
+                    match line.trim() {
+                        "ACTIVATE" => {
+                            if let Some(tx) = &cmd_tx {
+                                let _ = tx.send(AppCommand::ShowWindow);
+                            }
+                        }
+                        "QUIT" => {
+                            if let Some(tx) = &cmd_tx {
+                                let _ = tx.send(AppCommand::Quit);
+                            }
+                            break;
+                        }
+                        "WAKE" => {
+                            if stop_clone.load(Ordering::Relaxed) {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }))
+        } else {
+            None
+        };
+
         AcquireResult::Primary(Self {
-            mutex_handle: 0,
-            activate_event_handle: 0,
-            quit_event_handle: 0,
-            stop: Arc::new(AtomicBool::new(false)),
-            watcher: None,
+            _lock_file: file,
+            sock_path,
+            stop,
+            watcher,
         })
     }
 }
@@ -197,6 +363,15 @@ impl SingleInstanceGuard {
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&self.sock_path) {
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                let _ = stream.write_all(b"WAKE\n");
+                let _ = stream.flush();
+            }
+        }
         if let Some(join) = self.watcher.take() {
             let _ = join.join();
         }
@@ -212,6 +387,10 @@ impl Drop for SingleInstanceGuard {
             if self.mutex_handle != 0 {
                 CloseHandle(self.mutex_handle as HANDLE);
             }
+        }
+        #[cfg(unix)]
+        {
+            let _ = std::fs::remove_file(&self.sock_path);
         }
     }
 }
@@ -270,5 +449,16 @@ mod tests {
         assert_eq!(cmd, AppCommand::Quit);
 
         drop(guard);
+    }
+
+    #[test]
+    fn sanitize_ipc_tag_truncates_long_names_deterministically() {
+        let short = sanitize_ipc_tag("Local\\ClashTrafficStatsDesktopMutex");
+        assert_eq!(short, "ClashTrafficStatsDesktopMutex");
+        let long_a = sanitize_ipc_tag("Local\\ClashTrafficStatsVeryLongIdentifierSuffix_1234567890_a");
+        let long_b = sanitize_ipc_tag("Local\\ClashTrafficStatsVeryLongIdentifierSuffix_1234567890_b");
+        assert!(long_a.len() <= 42);
+        assert!(long_b.len() <= 42);
+        assert_ne!(long_a, long_b);
     }
 }

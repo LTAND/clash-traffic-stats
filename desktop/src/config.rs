@@ -13,10 +13,14 @@ pub struct ClashApiConfig {
     pub secret: String,
     pub allowed_loopback: bool,
     pub raw_controller: String,
+    pub unix_socket: Option<PathBuf>,
 }
 
 impl ClashApiConfig {
     pub fn display_addr(&self) -> String {
+        if let Some(sock) = &self.unix_socket {
+            return format!("unix:{}", sock.display());
+        }
         if !self.allowed_loopback && !self.raw_controller.is_empty() {
             return self.raw_controller.clone();
         }
@@ -28,12 +32,81 @@ impl ClashApiConfig {
     }
 
     pub fn host_header(&self) -> String {
+        if self.unix_socket.is_some() {
+            return "localhost".to_string();
+        }
         if self.host.contains(':') {
             format!("[{}]:{}", self.host, self.port)
         } else {
             format!("{}:{}", self.host, self.port)
         }
     }
+}
+
+pub fn default_installed_data_base_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".local").join("share"))
+            })
+    }
+}
+
+#[allow(dead_code)]
+fn resolve_macos_bundle_parent(exe_path: &Path) -> Option<PathBuf> {
+    let macos_dir = exe_path.parent()?;
+    if macos_dir.file_name()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()? != "Contents" {
+        return None;
+    }
+    let app_dir = contents_dir.parent()?;
+    let ext = app_dir.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("app") {
+        return None;
+    }
+    app_dir.parent().map(Path::to_path_buf)
+}
+
+fn portable_anchor_dir() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = env::var_os("APPIMAGE").filter(|v| !v.is_empty())
+        && let Some(parent) = Path::new(&appimage).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        return parent.to_path_buf();
+    }
+
+    if let Ok(exe_path) = env::current_exe() {
+        #[cfg(target_os = "macos")]
+        if let Some(bundle_parent) = resolve_macos_bundle_parent(&exe_path) {
+            return bundle_parent;
+        }
+        if let Some(parent) = exe_path.parent() {
+            return parent.to_path_buf();
+        }
+    }
+
+    PathBuf::from(".")
 }
 
 #[derive(Debug, Clone)]
@@ -49,12 +122,9 @@ impl LaunchOptions {
     pub fn from_env() -> Self {
         let args: Vec<String> = env::args().collect();
         let env_db = env::var("CLASH_STATS_DB").ok();
-        let local_app_data = env::var_os("LOCALAPPDATA").map(PathBuf::from);
-        let exe_dir = env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-            .unwrap_or_else(|| PathBuf::from("."));
-        Self::parse(&args, env_db.as_deref(), &exe_dir, local_app_data.as_deref())
+        let data_base_dir = default_installed_data_base_dir();
+        let exe_dir = portable_anchor_dir();
+        Self::parse(&args, env_db.as_deref(), &exe_dir, data_base_dir.as_deref())
     }
 
     pub fn parse(
@@ -122,11 +192,75 @@ impl LaunchOptions {
     }
 }
 
+pub fn clash_verge_candidate_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            dirs.push(PathBuf::from(appdata).join("io.github.clash-verge-rev.clash-verge-rev"));
+        }
+        if let Some(home) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            let h = PathBuf::from(home);
+            dirs.push(h.join(".config").join("clash-verge-rev"));
+            dirs.push(h.join(".config").join("clash-verge"));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+            let h = PathBuf::from(home);
+            let app_support = h.join("Library").join("Application Support");
+            dirs.push(app_support.join("io.github.clash-verge-rev.clash-verge-rev"));
+            dirs.push(h.join(".config").join("io.github.clash-verge-rev.clash-verge-rev"));
+            dirs.push(h.join(".config").join("clash-verge-rev"));
+            dirs.push(h.join(".config").join("clash-verge"));
+            dirs.push(app_support.join("clash-verge"));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let data_home = env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".local").join("share"))
+            });
+        let config_home = env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".config"))
+            });
+        if let Some(dh) = data_home {
+            dirs.push(dh.join("io.github.clash-verge-rev.clash-verge-rev"));
+        }
+        if let Some(ch) = config_home {
+            dirs.push(ch.join("io.github.clash-verge-rev.clash-verge-rev"));
+            dirs.push(ch.join("clash-verge-rev"));
+            dirs.push(ch.join("clash-verge"));
+        }
+    }
+    dirs
+}
+
 pub fn default_clash_verge_dir() -> PathBuf {
-    let appdata = env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    appdata.join("io.github.clash-verge-rev.clash-verge-rev")
+    if let Some(explicit) = env::var_os("CLASH_VERGE_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(explicit);
+    }
+    let candidates = clash_verge_candidate_dirs();
+    for dir in &candidates {
+        if dir.join("clash-verge.yaml").exists() || dir.join("config.yaml").exists() {
+            return dir.clone();
+        }
+    }
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn parse_yaml_scalar(raw: &str) -> String {
@@ -152,11 +286,12 @@ fn parse_yaml_scalar(raw: &str) -> String {
     val.to_string()
 }
 
-fn extract_top_level_fields(yaml_path: &Path) -> (String, String) {
+fn extract_top_level_fields(yaml_path: &Path) -> (String, String, String) {
     let mut controller = String::new();
+    let mut controller_unix = String::new();
     let mut secret = String::new();
     let Ok(content) = fs::read_to_string(yaml_path) else {
-        return (controller, secret);
+        return (controller, controller_unix, secret);
     };
 
     for line in content.lines() {
@@ -169,11 +304,21 @@ fn extract_top_level_fields(yaml_path: &Path) -> (String, String) {
         };
         match key.trim() {
             "external-controller" => controller = parse_yaml_scalar(rest),
+            "external-controller-unix" => controller_unix = parse_yaml_scalar(rest),
             "secret" => secret = parse_yaml_scalar(rest),
             _ => {}
         }
     }
-    (controller, secret)
+    (controller, controller_unix, secret)
+}
+
+#[allow(dead_code)]
+fn is_safe_unix_socket_path(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s == "/" || !s.starts_with('/') || s.contains('\0') {
+        return false;
+    }
+    !s.split('/').any(|seg| seg == "..")
 }
 
 fn split_host_port(controller: &str) -> Option<(String, u16)> {
@@ -211,8 +356,8 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 pub fn read_clash_api_config(verge_dir: &Path) -> ClashApiConfig {
-    let (ctrl_v, sec_v) = extract_top_level_fields(&verge_dir.join("clash-verge.yaml"));
-    let (ctrl_c, sec_c) = extract_top_level_fields(&verge_dir.join("config.yaml"));
+    let (ctrl_v, unix_v, sec_v) = extract_top_level_fields(&verge_dir.join("clash-verge.yaml"));
+    let (ctrl_c, unix_c, sec_c) = extract_top_level_fields(&verge_dir.join("config.yaml"));
 
     let (raw_controller, secret) = if !ctrl_v.is_empty() {
         (ctrl_v, sec_v)
@@ -221,12 +366,31 @@ pub fn read_clash_api_config(verge_dir: &Path) -> ClashApiConfig {
         (ctrl_c, s)
     } else {
         let s = if !sec_v.is_empty() { sec_v } else { sec_c };
+        #[cfg(unix)]
+        {
+            let raw_unix = if !unix_v.is_empty() { unix_v } else { unix_c };
+            if !raw_unix.is_empty() {
+                let allowed_loopback = is_safe_unix_socket_path(&raw_unix);
+                let raw_display = format!("unix:{raw_unix}");
+                return ClashApiConfig {
+                    host: "localhost".to_string(),
+                    port: 0,
+                    secret: s,
+                    allowed_loopback,
+                    raw_controller: raw_display,
+                    unix_socket: allowed_loopback.then(|| PathBuf::from(&raw_unix)),
+                };
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (unix_v, unix_c);
         return ClashApiConfig {
             host: DEFAULT_CONTROLLER_HOST.to_string(),
             port: DEFAULT_CONTROLLER_PORT,
             secret: s,
             allowed_loopback: true,
             raw_controller: DEFAULT_CONTROLLER.to_string(),
+            unix_socket: None,
         };
     };
 
@@ -239,6 +403,7 @@ pub fn read_clash_api_config(verge_dir: &Path) -> ClashApiConfig {
                 secret,
                 allowed_loopback,
                 raw_controller,
+                unix_socket: None,
             }
         }
         None => ClashApiConfig {
@@ -247,6 +412,7 @@ pub fn read_clash_api_config(verge_dir: &Path) -> ClashApiConfig {
             secret,
             allowed_loopback: false,
             raw_controller,
+            unix_socket: None,
         },
     }
 }
@@ -403,5 +569,57 @@ mod tests {
 
         let _ = fs::remove_dir_all(&exe_dir);
         let _ = fs::remove_dir_all(&lad);
+    }
+
+    #[test]
+    fn validates_unix_socket_paths_and_macos_bundle_parent() {
+        assert!(is_safe_unix_socket_path("/tmp/verge-mihomo.sock"));
+        assert!(is_safe_unix_socket_path("/var/run/clash/mihomo.sock"));
+        assert!(!is_safe_unix_socket_path(""));
+        assert!(!is_safe_unix_socket_path("/"));
+        assert!(!is_safe_unix_socket_path("relative/mihomo.sock"));
+        assert!(!is_safe_unix_socket_path("/tmp/../etc/passwd"));
+        assert!(!is_safe_unix_socket_path("/tmp/bad\0.sock"));
+
+        let bundle_exe = Path::new("/Applications/Clash Traffic Stats.app/Contents/MacOS/clash-traffic-stats-desktop");
+        assert_eq!(
+            resolve_macos_bundle_parent(bundle_exe),
+            Some(PathBuf::from("/Applications"))
+        );
+        assert_eq!(
+            resolve_macos_bundle_parent(Path::new("/usr/bin/clash-traffic-stats")),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_external_controller_unix_when_tcp_is_empty() {
+        let dir = make_temp_dir("unix_sock");
+        fs::write(
+            dir.join("clash-verge.yaml"),
+            "external-controller: ''\nexternal-controller-unix: /tmp/verge-mihomo.sock\nsecret: 'u-sec'\n",
+        )
+        .unwrap();
+
+        let cfg = read_clash_api_config(&dir);
+        assert!(cfg.allowed_loopback);
+        assert_eq!(
+            cfg.unix_socket,
+            Some(PathBuf::from("/tmp/verge-mihomo.sock"))
+        );
+        assert_eq!(cfg.secret, "u-sec");
+        assert_eq!(cfg.host_header(), "localhost");
+        assert_eq!(cfg.display_addr(), "unix:/tmp/verge-mihomo.sock");
+
+        fs::write(
+            dir.join("clash-verge.yaml"),
+            "external-controller-unix: /tmp/../bad.sock\n",
+        )
+        .unwrap();
+        let bad = read_clash_api_config(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!bad.allowed_loopback);
+        assert!(bad.unix_socket.is_none());
     }
 }

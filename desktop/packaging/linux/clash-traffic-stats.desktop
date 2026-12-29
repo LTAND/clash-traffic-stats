@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Clash Traffic Stats
+Name[zh_CN]=Clash 流量统计
+Comment=Local per-app and per-domain traffic stats for Clash Verge
+Comment[zh_CN]=Clash Verge 本地应用与域名流量统计
+Exec=clash-traffic-stats
+Icon=clash-traffic-stats
+Terminal=false
+Categories=Network;Monitor;Utility;
+StartupWMClass=clash-traffic-stats-desktop

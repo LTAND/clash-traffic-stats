@@ -11,7 +11,10 @@ pub const ISSUES_PAGE_URL: &str =
 const API_HOST: &str = "api.github.com";
 #[cfg(windows)]
 const API_LATEST_RELEASE_PATH: &str = "/repos/LTAND/clash-traffic-stats/releases/latest";
-#[cfg(windows)]
+#[cfg(unix)]
+const API_LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/LTAND/clash-traffic-stats/releases/latest";
+#[cfg(any(windows, unix))]
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -215,7 +218,57 @@ pub fn check_latest_release(current_version: &str) -> Result<UpdateOutcome, Upda
     parse_latest_release_json(&body, current_version)
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn check_latest_release(current_version: &str) -> Result<UpdateOutcome, UpdateError> {
+    use std::io::Read;
+    use std::time::Duration;
+
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(10))
+        .user_agent(format!("clash-traffic-stats/{current_version}"))
+        .build()
+        .map_err(|_| UpdateError::Network(1))?;
+
+    let resp = client
+        .get(API_LATEST_RELEASE_URL)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .map_err(|e| {
+            let code = if e.is_timeout() {
+                408
+            } else if e.is_connect() {
+                10061
+            } else {
+                2
+            };
+            UpdateError::Network(code)
+        })?;
+
+    let status = resp.status().as_u16() as u32;
+    if status == 404 {
+        return Err(UpdateError::NoPublishedRelease);
+    }
+    if status == 403 || status == 429 {
+        return Err(UpdateError::RateLimited(status));
+    }
+    if status != 200 {
+        return Err(UpdateError::HttpStatus(status));
+    }
+
+    let mut buf = Vec::new();
+    resp.take((MAX_RESPONSE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| UpdateError::Network(3))?;
+    if buf.len() > MAX_RESPONSE_BYTES {
+        return Err(UpdateError::ResponseTooLarge);
+    }
+    let body = String::from_utf8(buf).map_err(|e| UpdateError::InvalidJson(e.to_string()))?;
+    parse_latest_release_json(&body, current_version)
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn check_latest_release(_current_version: &str) -> Result<UpdateOutcome, UpdateError> {
     Err(UpdateError::Network(0))
 }

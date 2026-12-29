@@ -1,4 +1,4 @@
-name: CI (Windows)
+name: CI (Windows, macOS & Linux)
 
 on:
   pull_request:
@@ -153,6 +153,94 @@ jobs:
         working-directory: desktop
         run: cargo test
 
+      - name: Self-test smoke check
+        shell: pwsh
+        working-directory: desktop
+        run: cargo run -- --self-test
+
       - name: Release metadata check
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Check
+
+  check-macos:
+    name: Clippy, Test & Self-Test (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Ensure Rust toolchain with clippy
+        run: |
+          if ! command -v rustc >/dev/null 2>&1 || ! cargo clippy --version >/dev/null 2>&1; then
+            rustup toolchain install stable --profile minimal --component clippy
+            rustup default stable
+          fi
+          rustc --version
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop -> target"
+          cache-on-failure: false
+          shared-key: macos-gpui-ci-v1
+
+      - name: Clippy (all targets, -D warnings)
+        working-directory: desktop
+        run: cargo clippy --all-targets --no-deps -- -D warnings
+
+      - name: Unit tests
+        working-directory: desktop
+        run: cargo test
+
+      - name: Self-test smoke check
+        working-directory: desktop
+        run: cargo run -- --self-test
+
+  check-linux:
+    name: Clippy, Test & Self-Test (ubuntu-22.04)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI/DBus build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libx11-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libvulkan-dev \
+            libdbus-1-dev
+
+      - name: Ensure Rust toolchain with clippy
+        run: |
+          if ! command -v rustc >/dev/null 2>&1 || ! cargo clippy --version >/dev/null 2>&1; then
+            rustup toolchain install stable --profile minimal --component clippy
+            rustup default stable
+          fi
+          rustc --version
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop -> target"
+          cache-on-failure: false
+          shared-key: linux-gpui-ci-v1
+
+      - name: Clippy (all targets, -D warnings)
+        working-directory: desktop
+        run: cargo clippy --all-targets --no-deps -- -D warnings
+
+      - name: Unit tests
+        working-directory: desktop
+        run: cargo test
+
+      - name: Self-test smoke check
+        working-directory: desktop
+        run: cargo run -- --self-test

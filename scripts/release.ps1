@@ -14,9 +14,10 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-$cargoPath = Join-Path $root "desktop\Cargo.toml"
-$nsisPath = Join-Path $root "desktop\packaging\installer.nsi"
-$rcPath = Join-Path $root "desktop\assets\app.rc"
+$cargoPath = Join-Path $root "desktop/Cargo.toml"
+$nsisPath = Join-Path $root "desktop/packaging/installer.nsi"
+$rcPath = Join-Path $root "desktop/assets/app.rc"
+$plistPath = Join-Path $root "desktop/packaging/macos/Info.plist"
 $changelogPath = Join-Path $root "CHANGELOG.md"
 
 function Read-Utf8([string]$Path) {
@@ -62,12 +63,18 @@ function Test-ReleaseState {
     $rcFileStr = if ($rcText -match 'VALUE\s+"FileVersion",\s*"([^"]+)"') { $Matches[1] } else { $null }
     $rcProdStr = if ($rcText -match 'VALUE\s+"ProductVersion",\s*"([^"]+)"') { $Matches[1] } else { $null }
 
+    $plistText = if (Test-Path $plistPath) { Read-Utf8 $plistPath } else { "" }
+    $plistShortVer = if ($plistText -match '(?s)<key>CFBundleShortVersionString</key>\s*<string>([^<]+)</string>') { $Matches[1].Trim() } else { $null }
+    $plistBundleVer = if ($plistText -match '(?s)<key>CFBundleVersion</key>\s*<string>([^<]+)</string>') { $Matches[1].Trim() } else { $null }
+
     $errors = @()
     if ($nsisVer -ne $expected) { $errors += "desktop/packaging/installer.nsi APP_VERSION '$nsisVer' != '$expected'" }
     if ($rcFileVer -ne $verComma) { $errors += "desktop/assets/app.rc FILEVERSION '$rcFileVer' != '$verComma'" }
     if ($rcProdVer -ne $verComma) { $errors += "desktop/assets/app.rc PRODUCTVERSION '$rcProdVer' != '$verComma'" }
     if ($rcFileStr -ne $verQuad) { $errors += "desktop/assets/app.rc FileVersion '$rcFileStr' != '$verQuad'" }
     if ($rcProdStr -ne $expected) { $errors += "desktop/assets/app.rc ProductVersion '$rcProdStr' != '$expected'" }
+    if ($plistShortVer -ne $expected) { $errors += "desktop/packaging/macos/Info.plist CFBundleShortVersionString '$plistShortVer' != '$expected'" }
+    if ($plistBundleVer -ne $expected) { $errors += "desktop/packaging/macos/Info.plist CFBundleVersion '$plistBundleVer' != '$expected'" }
 
     if (-not (Test-Path $changelogPath)) {
         $errors += "CHANGELOG.md is missing"
@@ -91,8 +98,9 @@ function Test-ReleaseState {
     Write-Host "Release check OK: v$expected" -ForegroundColor Green
     Write-Host "  desktop/Cargo.toml:             $expected"
     Write-Host "  desktop/packaging/installer.nsi: $nsisVer"
-    Write-Host "  desktop/assets/app.rc:          $rcProdStr ($rcFileVer)"
-    Write-Host "  CHANGELOG.md:                   ## [$expected] verified"
+    Write-Host "  desktop/assets/app.rc:              $rcProdStr ($rcFileVer)"
+    Write-Host "  desktop/packaging/macos/Info.plist: $plistShortVer ($plistBundleVer)"
+    Write-Host "  CHANGELOG.md:                       ## [$expected] verified"
 }
 
 if ($Version) {
@@ -118,6 +126,14 @@ if ($Version) {
     $rcText = [regex]::Replace($rcText, '(VALUE\s+"FileVersion",\s*")[^"]+(")', "`${1}$verQuad`${2}")
     $rcText = [regex]::Replace($rcText, '(VALUE\s+"ProductVersion",\s*")[^"]+(")', "`${1}$Version`${2}")
     Write-Utf8 $rcPath $rcText
+
+    # 3b. desktop/packaging/macos/Info.plist
+    if (Test-Path $plistPath) {
+        $plistText = Read-Utf8 $plistPath
+        $plistText = [regex]::Replace($plistText, '(<key>CFBundleShortVersionString</key>\s*<string>)[^<]+(</string>)', "`${1}$Version`${2}")
+        $plistText = [regex]::Replace($plistText, '(<key>CFBundleVersion</key>\s*<string>)[^<]+(</string>)', "`${1}$Version`${2}")
+        Write-Utf8 $plistPath $plistText
+    }
 
     # 4. CHANGELOG.md template
     if (Test-Path $changelogPath) {
