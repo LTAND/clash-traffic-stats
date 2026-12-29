@@ -2,16 +2,17 @@ pub mod format;
 mod guide_sheet;
 mod header;
 mod kpi_cards;
+pub mod table_model;
 mod traffic_table;
 mod trend_chart;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_channel::Sender;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -22,43 +23,73 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use crate::app_command::AppCommand;
 use crate::autostart;
 use crate::collector::{CollectorHandle, CollectorStatus};
 use crate::db::{
     open_readonly, query_dashboard_with_drill, today_local_date, DashboardSnapshot, TimeRange,
 };
 use crate::i18n::Lang;
-use crate::settings::{AppSettings, save_settings};
+use crate::platform::ui_font_family;
+use crate::settings::{AppSettings, ThemePref, save_settings};
 use crate::updater::{self, UpdateCheckState, UpdateOutcome};
 
-use traffic_table::{FlatRow, apply_toggle_expand_all, build_flat_rows, build_row_sizes};
+pub use table_model::{SortKey, TableView, TrafficFilter};
+use table_model::{FlatRow, apply_toggle_expand_all, build_flat_rows, build_row_sizes};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TableView {
-    App,
-    Domain,
+#[derive(Debug, Clone)]
+pub struct UiSessionState {
+    pub lang: Lang,
+    pub theme: ThemePref,
+    pub range: TimeRange,
+    pub view: TableView,
+    pub filter: TrafficFilter,
+    pub search_query: String,
+    pub sort_key: SortKey,
+    pub sort_desc: bool,
+    pub expanded_apps: HashSet<String>,
+    pub selected_day: Option<String>,
+    pub chart_collapsed: bool,
+    pub autostart_enabled: bool,
+    pub update_state: UpdateCheckState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrafficFilter {
-    All,
-    ProxyOnly,
-    DirectOnly,
-}
+impl UiSessionState {
+    pub fn from_settings(settings: &AppSettings, autostart_enabled: bool) -> Self {
+        Self {
+            lang: settings.parsed_lang(),
+            theme: settings.parsed_theme(),
+            range: settings.parsed_range(),
+            view: TableView::App,
+            filter: TrafficFilter::All,
+            search_query: String::new(),
+            sort_key: SortKey::Proxy,
+            sort_desc: true,
+            expanded_apps: HashSet::new(),
+            selected_day: None,
+            chart_collapsed: settings.chart_collapsed,
+            autostart_enabled,
+            update_state: UpdateCheckState::Idle,
+        }
+    }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortKey {
-    Name,
-    Proxy,
-    Direct,
-    Total,
+    pub fn to_settings(&self) -> AppSettings {
+        AppSettings {
+            lang: self.lang.code().to_string(),
+            theme: self.theme.code().to_string(),
+            range: self.range.as_code().to_string(),
+            chart_collapsed: self.chart_collapsed,
+        }
+    }
 }
 
 pub struct TrafficDashboardView {
     pub db_path: PathBuf,
     pub is_portable: bool,
     pub lang: Lang,
-    pub shared_lang: Arc<AtomicU8>,
+    pub theme_pref: ThemePref,
+    pub session: Arc<Mutex<UiSessionState>>,
+    pub cmd_tx: Sender<AppCommand>,
     pub collector: Arc<Mutex<CollectorHandle>>,
     pub status: CollectorStatus,
     pub snapshot: DashboardSnapshot,
@@ -78,6 +109,10 @@ pub struct TrafficDashboardView {
     pub chart_collapsed: bool,
     pub autostart_enabled: bool,
     pub update_state: UpdateCheckState,
+    loaded_flush_gen: u64,
+    loaded_today: jiff::civil::Date,
+    load_seq: u64,
+    _load_task: Option<Task<()>>,
     _update_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _refresh_task: Task<()>,
@@ -127,41 +162,54 @@ pub fn apply_brand_theme(cx: &mut App) {
     });
 }
 
+fn apply_theme_pref(pref: ThemePref, window: &mut Window, cx: &mut App) {
+    match pref {
+        ThemePref::System => Theme::sync_system_appearance(Some(window), cx),
+        ThemePref::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+        ThemePref::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+    }
+    apply_brand_theme(cx);
+}
+
 impl TrafficDashboardView {
     pub fn new(
         db_path: PathBuf,
         is_portable: bool,
-        shared_lang: Arc<AtomicU8>,
+        session: Arc<Mutex<UiSessionState>>,
+        cmd_tx: Sender<AppCommand>,
         collector: Arc<Mutex<CollectorHandle>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Theme::sync_system_appearance(Some(window), cx);
-        apply_brand_theme(cx);
-
-        let lang = Lang::from_u8(shared_lang.load(Ordering::Relaxed));
-        let placeholder = lang.texts().search_placeholder;
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-
-        let status = collector
+        let initial = session
             .lock()
-            .map(|c| c.snapshot_status())
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| UiSessionState::from_settings(&AppSettings::default(), false));
+
+        apply_theme_pref(initial.theme, window, cx);
+
+        let placeholder = initial.lang.texts().search_placeholder;
+        let initial_search = initial.search_query.clone();
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(initial_search)
+        });
+
+        let (status, cur_gen) = collector
+            .lock()
+            .map(|c| (c.snapshot_status(), c.flush_generation()))
             .unwrap_or_default();
         let today = today_local_date();
-        let (snapshot, db_read_error) = load_snapshot(&db_path, TimeRange::Today, today, None, lang);
-        let autostart_enabled = autostart::is_autostart_enabled();
-
-        let sort_key = SortKey::Proxy;
-        let sort_desc = true;
-        let expanded_apps = HashSet::new();
+        let snapshot = DashboardSnapshot::empty(today);
         let flat_rows = build_flat_rows(
             &snapshot,
-            TableView::App,
-            TrafficFilter::All,
-            "",
-            sort_key,
-            sort_desc,
-            &expanded_apps,
+            initial.view,
+            initial.filter,
+            &initial.search_query,
+            initial.sort_key,
+            initial.sort_desc,
+            &initial.expanded_apps,
         );
         let row_sizes = Rc::new(build_row_sizes(&flat_rows));
         let table_scroll_handle = VirtualListScrollHandle::new();
@@ -169,27 +217,30 @@ impl TrafficDashboardView {
         let sub_search = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.search_query = input.read(cx).value().to_string();
+                this.sync_session(|s| s.search_query = this.search_query.clone());
                 this.rebuild_flat_rows();
                 cx.notify();
             }
         });
 
         let refresh_task = cx.spawn(async move |this, cx| {
-            let mut tick = 0u64;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_secs(2))
                     .await;
-                tick = tick.wrapping_add(1);
                 let ok = this.update(cx, |view, cx| {
-                    view.status = view
+                    let (next_status, cur_gen) = view
                         .collector
                         .lock()
-                        .map(|c| c.snapshot_status())
+                        .map(|c| (c.snapshot_status(), c.flush_generation()))
                         .unwrap_or_default();
-                    view.autostart_enabled = autostart::is_autostart_enabled();
-                    if tick.is_multiple_of(3) {
-                        view.reload_data(false, cx);
+                    view.status = next_status;
+                    if let Ok(s) = view.session.lock() {
+                        view.autostart_enabled = s.autostart_enabled;
+                    }
+                    let today = today_local_date();
+                    if cur_gen != view.loaded_flush_gen || today != view.loaded_today {
+                        view.trigger_async_reload(false, cx);
                     }
                     cx.notify();
                 });
@@ -199,33 +250,63 @@ impl TrafficDashboardView {
             }
         });
 
-        Self {
+        let mut this = Self {
             db_path,
             is_portable,
-            lang,
-            shared_lang,
+            lang: initial.lang,
+            theme_pref: initial.theme,
+            session,
+            cmd_tx,
             collector,
             status,
             snapshot,
-            db_read_error,
-            range: TimeRange::Today,
-            view: TableView::App,
-            filter: TrafficFilter::All,
+            db_read_error: None,
+            range: initial.range,
+            view: initial.view,
+            filter: initial.filter,
             search_input,
-            search_query: String::new(),
-            sort_key,
-            sort_desc,
-            expanded_apps,
+            search_query: initial.search_query,
+            sort_key: initial.sort_key,
+            sort_desc: initial.sort_desc,
+            expanded_apps: initial.expanded_apps,
             flat_rows,
             row_sizes,
             table_scroll_handle,
-            selected_day: None,
-            chart_collapsed: false,
-            autostart_enabled,
-            update_state: UpdateCheckState::Idle,
+            selected_day: initial.selected_day,
+            chart_collapsed: initial.chart_collapsed,
+            autostart_enabled: initial.autostart_enabled,
+            update_state: initial.update_state,
+            loaded_flush_gen: cur_gen,
+            loaded_today: today,
+            load_seq: 0,
+            _load_task: None,
             _update_task: None,
             _subscriptions: vec![sub_search],
             _refresh_task: refresh_task,
+        };
+        this.trigger_async_reload(false, cx);
+        this
+    }
+
+    fn sync_session(&self, f: impl FnOnce(&mut UiSessionState)) {
+        if let Ok(mut s) = self.session.lock() {
+            f(&mut s);
+        }
+    }
+
+    fn persist_settings(&self) {
+        let settings = self
+            .session
+            .lock()
+            .map(|s| s.to_settings())
+            .unwrap_or_else(|_| AppSettings {
+                lang: self.lang.code().to_string(),
+                theme: self.theme_pref.code().to_string(),
+                range: self.range.as_code().to_string(),
+                chart_collapsed: self.chart_collapsed,
+            });
+        if let Err(e) = save_settings(&self.db_path, &settings) {
+            eprintln!("settings: {e}");
         }
     }
 
@@ -246,6 +327,7 @@ impl TrafficDashboardView {
         if !self.expanded_apps.remove(app) {
             self.expanded_apps.insert(app.to_string());
         }
+        self.sync_session(|s| s.expanded_apps = self.expanded_apps.clone());
         self.rebuild_flat_rows();
         cx.notify();
     }
@@ -255,6 +337,7 @@ impl TrafficDashboardView {
             return;
         }
         if apply_toggle_expand_all(&self.flat_rows, &mut self.expanded_apps) {
+            self.sync_session(|s| s.expanded_apps = self.expanded_apps.clone());
             self.rebuild_flat_rows();
             cx.notify();
         }
@@ -267,28 +350,58 @@ impl TrafficDashboardView {
             self.sort_key = key;
             self.sort_desc = !matches!(key, SortKey::Name);
         }
+        self.sync_session(|s| {
+            s.sort_key = self.sort_key;
+            s.sort_desc = self.sort_desc;
+        });
         self.rebuild_flat_rows();
         cx.notify();
     }
 
-    pub fn reload_data(&mut self, request_flush: bool, _cx: &mut Context<Self>) {
+    pub fn trigger_async_reload(&mut self, request_flush: bool, cx: &mut Context<Self>) {
         if request_flush
             && let Ok(c) = self.collector.lock()
         {
             c.request_flush();
             self.status = c.snapshot_status();
         }
+        let target_gen = self
+            .collector
+            .lock()
+            .map(|c| c.flush_generation())
+            .unwrap_or(self.loaded_flush_gen);
+        let db_path = self.db_path.clone();
+        let range = self.range;
         let today = today_local_date();
-        let (snap, err) = load_snapshot(
-            &self.db_path,
-            self.range,
-            today,
-            self.selected_day.as_deref(),
-            self.lang,
-        );
-        self.snapshot = snap;
-        self.db_read_error = err;
-        self.rebuild_flat_rows();
+        let drill_day = self.selected_day.clone();
+        let lang = self.lang;
+        self.load_seq = self.load_seq.wrapping_add(1);
+        let seq = self.load_seq;
+
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    load_snapshot(&db_path, range, today, drill_day.as_deref(), lang)
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                if seq != view.load_seq {
+                    return;
+                }
+                let (mut snap, err) = result;
+                // Re-apply current language in case the user toggled it while the query ran.
+                snap.relocalize_labels(view.lang);
+                view.snapshot = snap;
+                view.db_read_error = err;
+                view.loaded_flush_gen = target_gen;
+                view.loaded_today = today;
+                view.rebuild_flat_rows();
+                cx.notify();
+            });
+        });
+        self._load_task = Some(task);
     }
 
     pub fn toggle_drill_day(&mut self, day: String, cx: &mut Context<Self>) {
@@ -297,26 +410,28 @@ impl TrafficDashboardView {
         } else {
             self.selected_day = Some(day);
         }
-        self.reload_data(false, cx);
+        self.sync_session(|s| s.selected_day = self.selected_day.clone());
+        self.trigger_async_reload(false, cx);
         cx.notify();
     }
 
     pub fn clear_drill_day(&mut self, cx: &mut Context<Self>) {
         if self.selected_day.take().is_some() {
-            self.reload_data(false, cx);
+            self.sync_session(|s| s.selected_day = None);
+            self.trigger_async_reload(false, cx);
             cx.notify();
         }
     }
 
     pub fn toggle_lang(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.lang = self.lang.toggle();
-        self.shared_lang.store(self.lang.as_u8(), Ordering::Relaxed);
-        let settings = AppSettings {
-            lang: self.lang.code().to_string(),
-        };
-        if let Err(e) = save_settings(&self.db_path, &settings) {
-            eprintln!("settings: {e}");
-        }
+        self.sync_session(|s| s.lang = self.lang);
+        self.persist_settings();
+        let _ = self.cmd_tx.try_send(AppCommand::SyncLang(self.lang));
+
+        self.snapshot.relocalize_labels(self.lang);
+        self.rebuild_flat_rows();
+
         let t = self.lang.texts();
         window.set_window_title(t.app_title);
         let placeholder = t.search_placeholder;
@@ -349,6 +464,7 @@ impl TrafficDashboardView {
             return;
         }
         self.update_state = UpdateCheckState::Checking;
+        self.sync_session(|s| s.update_state = self.update_state.clone());
         cx.notify();
 
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -398,6 +514,7 @@ impl TrafficDashboardView {
                         window.push_notification(Notification::error(msg).title(title), cx);
                     }
                 }
+                view.sync_session(|s| s.update_state = view.update_state.clone());
                 cx.notify();
             });
         });
@@ -408,7 +525,12 @@ impl TrafficDashboardView {
         if self.range != range {
             self.range = range;
             self.selected_day = None;
-            self.reload_data(false, cx);
+            self.sync_session(|s| {
+                s.range = range;
+                s.selected_day = None;
+            });
+            self.persist_settings();
+            self.trigger_async_reload(false, cx);
             cx.notify();
         }
     }
@@ -416,6 +538,7 @@ impl TrafficDashboardView {
     pub fn set_view(&mut self, view: TableView, cx: &mut Context<Self>) {
         if self.view != view {
             self.view = view;
+            self.sync_session(|s| s.view = view);
             self.rebuild_flat_rows();
             cx.notify();
         }
@@ -424,6 +547,7 @@ impl TrafficDashboardView {
     pub fn set_filter(&mut self, filter: TrafficFilter, cx: &mut Context<Self>) {
         if self.filter != filter {
             self.filter = filter;
+            self.sync_session(|s| s.filter = filter);
             self.rebuild_flat_rows();
             cx.notify();
         }
@@ -431,17 +555,21 @@ impl TrafficDashboardView {
 
     pub fn toggle_chart_collapsed(&mut self, cx: &mut Context<Self>) {
         self.chart_collapsed = !self.chart_collapsed;
+        self.sync_session(|s| s.chart_collapsed = self.chart_collapsed);
+        self.persist_settings();
         cx.notify();
     }
 
     pub fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = if cx.theme().is_dark() {
-            ThemeMode::Light
+            ThemePref::Light
         } else {
-            ThemeMode::Dark
+            ThemePref::Dark
         };
-        Theme::change(next, Some(window), cx);
-        apply_brand_theme(cx);
+        self.theme_pref = next;
+        self.sync_session(|s| s.theme = next);
+        self.persist_settings();
+        apply_theme_pref(next, window, cx);
         cx.notify();
     }
 
@@ -450,6 +578,8 @@ impl TrafficDashboardView {
         match autostart::toggle_autostart() {
             Ok(enabled) => {
                 self.autostart_enabled = enabled;
+                self.sync_session(|s| s.autostart_enabled = enabled);
+                let _ = self.cmd_tx.try_send(AppCommand::SyncAutostart(enabled));
                 let msg = if enabled {
                     t.autostart_enabled_toast
                 } else {
@@ -459,7 +589,11 @@ impl TrafficDashboardView {
             }
             Err(e) => {
                 window.push_notification(
-                    Notification::error(format!("{}: {e}", t.autostart_failed_prefix)),
+                    Notification::error(format!(
+                        "{}: {}",
+                        t.autostart_failed_prefix,
+                        self.lang.format_autostart_error(&e)
+                    )),
                     cx,
                 );
             }
@@ -480,7 +614,7 @@ fn load_snapshot(
     }
     let t = lang.texts();
     match open_readonly(db_path) {
-        Ok(conn) => match query_dashboard_with_drill(&conn, range, today, drill_day) {
+        Ok(conn) => match query_dashboard_with_drill(&conn, range, today, drill_day, lang) {
             Ok(snap) => (snap, None),
             Err(e) => (
                 DashboardSnapshot::empty(today),
@@ -491,21 +625,6 @@ fn load_snapshot(
             DashboardSnapshot::empty(today),
             Some(format!("{}: {e}", t.db_open_error_prefix)),
         ),
-    }
-}
-
-fn platform_ui_font_family() -> &'static str {
-    #[cfg(target_os = "windows")]
-    {
-        "Microsoft YaHei"
-    }
-    #[cfg(target_os = "macos")]
-    {
-        ".AppleSystemUIFont"
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        "Noto Sans CJK SC"
     }
 }
 
@@ -526,7 +645,7 @@ impl Render for TrafficDashboardView {
             .overflow_hidden()
             .bg(bg)
             .text_color(fg)
-            .font_family(platform_ui_font_family())
+            .font_family(ui_font_family())
             .child(self.render_title_bar(is_dark, cx))
             .child(
                 v_flex()

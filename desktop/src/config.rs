@@ -2,6 +2,10 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::platform::{
+    clash_verge_candidate_dirs, default_installed_data_base_dir, portable_anchor_dir,
+};
+
 pub const DEFAULT_CONTROLLER_HOST: &str = "127.0.0.1";
 pub const DEFAULT_CONTROLLER_PORT: u16 = 9097;
 pub const DEFAULT_CONTROLLER: &str = "127.0.0.1:9097";
@@ -41,72 +45,6 @@ impl ClashApiConfig {
             format!("{}:{}", self.host, self.port)
         }
     }
-}
-
-pub fn default_installed_data_base_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(|h| PathBuf::from(h).join("Library").join("Application Support"))
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                env::var_os("HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(|h| PathBuf::from(h).join(".local").join("share"))
-            })
-    }
-}
-
-#[allow(dead_code)]
-fn resolve_macos_bundle_parent(exe_path: &Path) -> Option<PathBuf> {
-    let macos_dir = exe_path.parent()?;
-    if macos_dir.file_name()? != "MacOS" {
-        return None;
-    }
-    let contents_dir = macos_dir.parent()?;
-    if contents_dir.file_name()? != "Contents" {
-        return None;
-    }
-    let app_dir = contents_dir.parent()?;
-    let ext = app_dir.extension()?.to_str()?;
-    if !ext.eq_ignore_ascii_case("app") {
-        return None;
-    }
-    app_dir.parent().map(Path::to_path_buf)
-}
-
-fn portable_anchor_dir() -> PathBuf {
-    #[cfg(target_os = "linux")]
-    if let Some(appimage) = env::var_os("APPIMAGE").filter(|v| !v.is_empty())
-        && let Some(parent) = Path::new(&appimage).parent()
-        && !parent.as_os_str().is_empty()
-    {
-        return parent.to_path_buf();
-    }
-
-    if let Ok(exe_path) = env::current_exe() {
-        #[cfg(target_os = "macos")]
-        if let Some(bundle_parent) = resolve_macos_bundle_parent(&exe_path) {
-            return bundle_parent;
-        }
-        if let Some(parent) = exe_path.parent() {
-            return parent.to_path_buf();
-        }
-    }
-
-    PathBuf::from(".")
 }
 
 #[derive(Debug, Clone)]
@@ -192,61 +130,6 @@ impl LaunchOptions {
     }
 }
 
-pub fn clash_verge_candidate_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    #[cfg(windows)]
-    {
-        if let Some(appdata) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
-            dirs.push(PathBuf::from(appdata).join("io.github.clash-verge-rev.clash-verge-rev"));
-        }
-        if let Some(home) = env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
-            let h = PathBuf::from(home);
-            dirs.push(h.join(".config").join("clash-verge-rev"));
-            dirs.push(h.join(".config").join("clash-verge"));
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
-            let h = PathBuf::from(home);
-            let app_support = h.join("Library").join("Application Support");
-            dirs.push(app_support.join("io.github.clash-verge-rev.clash-verge-rev"));
-            dirs.push(h.join(".config").join("io.github.clash-verge-rev.clash-verge-rev"));
-            dirs.push(h.join(".config").join("clash-verge-rev"));
-            dirs.push(h.join(".config").join("clash-verge"));
-            dirs.push(app_support.join("clash-verge"));
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let data_home = env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                env::var_os("HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(|h| PathBuf::from(h).join(".local").join("share"))
-            });
-        let config_home = env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                env::var_os("HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(|h| PathBuf::from(h).join(".config"))
-            });
-        if let Some(dh) = data_home {
-            dirs.push(dh.join("io.github.clash-verge-rev.clash-verge-rev"));
-        }
-        if let Some(ch) = config_home {
-            dirs.push(ch.join("io.github.clash-verge-rev.clash-verge-rev"));
-            dirs.push(ch.join("clash-verge-rev"));
-            dirs.push(ch.join("clash-verge"));
-        }
-    }
-    dirs
-}
-
 pub fn default_clash_verge_dir() -> PathBuf {
     if let Some(explicit) = env::var_os("CLASH_VERGE_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(explicit);
@@ -312,7 +195,7 @@ fn extract_top_level_fields(yaml_path: &Path) -> (String, String, String) {
     (controller, controller_unix, secret)
 }
 
-#[allow(dead_code)]
+#[cfg(any(test, unix))]
 fn is_safe_unix_socket_path(raw: &str) -> bool {
     let s = raw.trim();
     if s.is_empty() || s == "/" || !s.starts_with('/') || s.contains('\0') {
@@ -572,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_unix_socket_paths_and_macos_bundle_parent() {
+    fn validates_unix_socket_paths() {
         assert!(is_safe_unix_socket_path("/tmp/verge-mihomo.sock"));
         assert!(is_safe_unix_socket_path("/var/run/clash/mihomo.sock"));
         assert!(!is_safe_unix_socket_path(""));
@@ -580,16 +463,6 @@ mod tests {
         assert!(!is_safe_unix_socket_path("relative/mihomo.sock"));
         assert!(!is_safe_unix_socket_path("/tmp/../etc/passwd"));
         assert!(!is_safe_unix_socket_path("/tmp/bad\0.sock"));
-
-        let bundle_exe = Path::new("/Applications/Clash Traffic Stats.app/Contents/MacOS/clash-traffic-stats-desktop");
-        assert_eq!(
-            resolve_macos_bundle_parent(bundle_exe),
-            Some(PathBuf::from("/Applications"))
-        );
-        assert_eq!(
-            resolve_macos_bundle_parent(Path::new("/usr/bin/clash-traffic-stats")),
-            None
-        );
     }
 
     #[cfg(unix)]

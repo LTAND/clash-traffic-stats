@@ -23,7 +23,10 @@ pub fn format_bytes(bytes: u64) -> String {
 
 pub fn clash_app_direct_rule(app: &str) -> Option<String> {
     let trimmed = app.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("System / Unknown") {
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("System / Unknown")
+        || trimmed.contains([',', '\r', '\n'])
+    {
         return None;
     }
     Some(format!("PROCESS-NAME,{trimmed},DIRECT"))
@@ -68,6 +71,8 @@ mod tests {
         );
         assert_eq!(clash_app_direct_rule("System / Unknown"), None);
         assert_eq!(clash_app_direct_rule("  "), None);
+        assert_eq!(clash_app_direct_rule("bad,name.exe"), None);
+        assert_eq!(clash_app_direct_rule("bad\nname.exe"), None);
 
         assert_eq!(
             clash_host_rule("example.com", "DIRECT"),

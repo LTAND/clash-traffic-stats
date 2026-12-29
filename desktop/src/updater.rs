@@ -289,9 +289,7 @@ impl Drop for WinHttpHandle {
 }
 
 #[cfg(windows)]
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::platform::windows::to_wide_null;
 
 #[cfg(windows)]
 fn last_win32_error() -> UpdateError {
@@ -310,7 +308,7 @@ fn fetch_latest_release_json(current_version: &str) -> Result<String, UpdateErro
         WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
     };
 
-    let ua = to_wide(&format!("clash-traffic-stats/{current_version}"));
+    let ua = to_wide_null(&format!("clash-traffic-stats/{current_version}"));
     // SAFETY: ua is NUL-terminated UTF-16 and lives across the call.
     let session_raw = unsafe {
         WinHttpOpen(
@@ -332,7 +330,7 @@ fn fetch_latest_release_json(current_version: &str) -> Result<String, UpdateErro
         return Err(last_win32_error());
     }
 
-    let host = to_wide(API_HOST);
+    let host = to_wide_null(API_HOST);
     // SAFETY: session.0 is valid and host is NUL-terminated UTF-16.
     let connect_raw =
         unsafe { WinHttpConnect(session.0, host.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0) };
@@ -341,8 +339,8 @@ fn fetch_latest_release_json(current_version: &str) -> Result<String, UpdateErro
     }
     let connect = WinHttpHandle(connect_raw);
 
-    let verb = to_wide("GET");
-    let path = to_wide(API_LATEST_RELEASE_PATH);
+    let verb = to_wide_null("GET");
+    let path = to_wide_null(API_LATEST_RELEASE_PATH);
     // SAFETY: connect.0 is valid; verb and path are NUL-terminated UTF-16.
     let request_raw = unsafe {
         WinHttpOpenRequest(
@@ -361,7 +359,7 @@ fn fetch_latest_release_json(current_version: &str) -> Result<String, UpdateErro
     let request = WinHttpHandle(request_raw);
 
     let headers =
-        to_wide("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
+        to_wide_null("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n");
     let headers_len = headers.len().saturating_sub(1) as u32;
     // SAFETY: request.0 is valid; headers stays alive and headers_len excludes trailing NUL.
     let ok = unsafe {

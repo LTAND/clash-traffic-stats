@@ -2,10 +2,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use jiff::civil::Date;
-use jiff::ZonedDateTime;
+use jiff::{ToSpan, ZonedDateTime};
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::pe_meta::resolve_app_label;
+use crate::app_catalog::resolve_app_label;
+use crate::i18n::Lang;
 
 pub const MAX_CHART_DAYS: usize = 90;
 
@@ -74,6 +75,29 @@ impl TimeRange {
         TimeRange::Last30Days,
         TimeRange::All,
     ];
+
+    pub fn as_code(self) -> &'static str {
+        match self {
+            TimeRange::Today => "today",
+            TimeRange::Week => "week",
+            TimeRange::Last7Days => "last_7_days",
+            TimeRange::Month => "month",
+            TimeRange::Last30Days => "last_30_days",
+            TimeRange::All => "all",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "today" => Some(TimeRange::Today),
+            "week" => Some(TimeRange::Week),
+            "last_7_days" | "7d" => Some(TimeRange::Last7Days),
+            "month" => Some(TimeRange::Month),
+            "last_30_days" | "30d" => Some(TimeRange::Last30Days),
+            "all" => Some(TimeRange::All),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -87,6 +111,7 @@ pub struct KpiSummary {
     pub top_proxy_bytes: u64,
 }
 
+#[cfg(test)]
 impl KpiSummary {
     pub fn proxy_total(&self) -> u64 {
         self.proxy_up.saturating_add(self.proxy_down)
@@ -98,15 +123,6 @@ impl KpiSummary {
 
     pub fn total(&self) -> u64 {
         self.proxy_total().saturating_add(self.direct_total())
-    }
-
-    pub fn proxy_ratio_percent(&self) -> f64 {
-        let total = self.total();
-        if total == 0 {
-            0.0
-        } else {
-            (self.proxy_total() as f64 / total as f64) * 100.0
-        }
     }
 }
 
@@ -141,6 +157,7 @@ pub struct AppRow {
 pub struct GlobalDomainRow {
     pub host: String,
     pub traffic: TrafficBytes,
+    pub raw_apps: Vec<String>,
     pub apps: Vec<String>,
 }
 
@@ -151,6 +168,7 @@ pub struct DashboardSnapshot {
     pub kpi: KpiSummary,
     pub daily_series: Vec<DailyPoint>,
     pub chart_truncated_to_90d: bool,
+    pub app_meta: HashMap<String, String>,
     pub apps: Vec<AppRow>,
     pub domains: Vec<GlobalDomainRow>,
 }
@@ -168,8 +186,37 @@ impl DashboardSnapshot {
                 direct_bytes: 0,
             }],
             chart_truncated_to_90d: false,
+            app_meta: HashMap::new(),
             apps: Vec::new(),
             domains: Vec::new(),
+        }
+    }
+
+    pub fn relocalize_labels(&mut self, lang: Lang) {
+        for app_row in &mut self.apps {
+            app_row.label = resolve_app_label(&app_row.app, &self.app_meta, lang);
+        }
+        self.kpi.top_proxy_app = self
+            .apps
+            .iter()
+            .filter(|a| a.traffic.proxy_total() > 0)
+            .max_by(|a, b| {
+                a.traffic
+                    .proxy_total()
+                    .cmp(&b.traffic.proxy_total())
+                    .then_with(|| a.traffic.total().cmp(&b.traffic.total()))
+            })
+            .map(|top| top.label.clone());
+
+        for dom in &mut self.domains {
+            let mut labels: Vec<String> = dom
+                .raw_apps
+                .iter()
+                .map(|raw| resolve_app_label(raw, &self.app_meta, lang))
+                .collect();
+            labels.sort();
+            labels.dedup();
+            dom.apps = labels;
         }
     }
 }
@@ -194,27 +241,11 @@ pub fn parse_date(s: &str) -> Option<Date> {
 }
 
 fn sub_days(d: Date, days: i64) -> Date {
-    let mut cur = d;
-    for _ in 0..days {
-        if let Ok(prev) = cur.yesterday() {
-            cur = prev;
-        } else {
-            break;
-        }
-    }
-    cur
+    d.saturating_sub(days.days())
 }
 
 fn add_days(d: Date, days: i64) -> Date {
-    let mut cur = d;
-    for _ in 0..days {
-        if let Ok(next) = cur.tomorrow() {
-            cur = next;
-        } else {
-            break;
-        }
-    }
-    cur
+    d.saturating_add(days.days())
 }
 
 pub fn init_db(db_path: &Path) -> rusqlite::Result<Connection> {
@@ -437,8 +468,9 @@ pub fn query_dashboard(
     conn: &Connection,
     range: TimeRange,
     today: Date,
+    lang: Lang,
 ) -> rusqlite::Result<DashboardSnapshot> {
-    query_dashboard_with_drill(conn, range, today, None)
+    query_dashboard_with_drill(conn, range, today, None, lang)
 }
 
 pub fn query_dashboard_with_drill(
@@ -446,6 +478,7 @@ pub fn query_dashboard_with_drill(
     range: TimeRange,
     today: Date,
     drill_day: Option<&str>,
+    lang: Lang,
 ) -> rusqlite::Result<DashboardSnapshot> {
     let (start_date, end_date) = compute_date_bounds(conn, range, today)?;
     let start_day = format_date(start_date);
@@ -589,9 +622,8 @@ pub fn query_dashboard_with_drill(
                 .entry(host)
                 .or_insert_with(|| (TrafficBytes::default(), Vec::new()));
             entry.0.add_assign(&tb);
-            let label = resolve_app_label(&app, &app_meta);
-            if !entry.1.contains(&label) {
-                entry.1.push(label);
+            if !entry.1.contains(&app) {
+                entry.1.push(app);
             }
         }
     }
@@ -599,7 +631,7 @@ pub fn query_dashboard_with_drill(
     let mut apps: Vec<AppRow> = app_totals
         .into_iter()
         .map(|(app, traffic)| {
-            let label = resolve_app_label(&app, &app_meta);
+            let label = resolve_app_label(&app, &app_meta, lang);
             let mut doms = per_app_domains.remove(&app).unwrap_or_default();
             doms.sort_by(|a, b| {
                 b.traffic
@@ -631,11 +663,18 @@ pub fn query_dashboard_with_drill(
 
     let mut domains: Vec<GlobalDomainRow> = global_domain_map
         .into_iter()
-        .map(|(host, (traffic, mut app_labels))| {
+        .map(|(host, (traffic, mut raw_apps))| {
+            raw_apps.sort();
+            let mut app_labels: Vec<String> = raw_apps
+                .iter()
+                .map(|raw| resolve_app_label(raw, &app_meta, lang))
+                .collect();
             app_labels.sort();
+            app_labels.dedup();
             GlobalDomainRow {
                 host,
                 traffic,
+                raw_apps,
                 apps: app_labels,
             }
         })
@@ -653,6 +692,7 @@ pub fn query_dashboard_with_drill(
         kpi,
         daily_series,
         chart_truncated_to_90d,
+        app_meta,
         apps,
         domains,
     })
@@ -685,7 +725,7 @@ mod tests {
         let path = temp_db_path("empty");
         let conn = init_db(&path).unwrap();
         let today = Date::new(2026, 5, 10).unwrap();
-        let snap = query_dashboard(&conn, TimeRange::Today, today).unwrap();
+        let snap = query_dashboard(&conn, TimeRange::Today, today, Lang::Zh).unwrap();
         drop(conn);
         cleanup_db(&path);
 
@@ -766,27 +806,32 @@ mod tests {
         );
         flush_pending(&mut conn, &mut b).unwrap();
 
-        let s_today = query_dashboard(&conn, TimeRange::Today, today).unwrap();
+        let mut s_today = query_dashboard(&conn, TimeRange::Today, today, Lang::Zh).unwrap();
         assert_eq!(s_today.kpi.proxy_total(), 650);
         assert_eq!(s_today.kpi.active_apps, 1);
         assert_eq!(s_today.kpi.top_proxy_app.as_deref(), Some("Google Chrome 浏览器"));
         assert!(!s_today.apps.iter().any(|a| a.app == "ghost.exe"));
 
-        let s_week = query_dashboard(&conn, TimeRange::Week, today).unwrap();
+        s_today.relocalize_labels(Lang::En);
+        assert_eq!(s_today.kpi.top_proxy_app.as_deref(), Some("Google Chrome"));
+        assert_eq!(s_today.apps[0].label, "Google Chrome");
+        assert_eq!(s_today.domains[0].apps, vec!["Google Chrome"]);
+
+        let s_week = query_dashboard(&conn, TimeRange::Week, today, Lang::Zh).unwrap();
         assert_eq!(s_week.start_day, "2026-05-11");
         assert_eq!(s_week.kpi.direct_total(), 100);
         assert_eq!(s_week.kpi.active_apps, 2);
 
-        let s_7d = query_dashboard(&conn, TimeRange::Last7Days, today).unwrap();
+        let s_7d = query_dashboard(&conn, TimeRange::Last7Days, today, Lang::Zh).unwrap();
         assert_eq!(s_7d.daily_series.len(), 7);
 
-        let s_month = query_dashboard(&conn, TimeRange::Month, today).unwrap();
+        let s_month = query_dashboard(&conn, TimeRange::Month, today, Lang::Zh).unwrap();
         assert_eq!(s_month.start_day, "2026-05-01");
 
-        let s_30d = query_dashboard(&conn, TimeRange::Last30Days, today).unwrap();
+        let s_30d = query_dashboard(&conn, TimeRange::Last30Days, today, Lang::Zh).unwrap();
         assert_eq!(s_30d.daily_series.len(), 30);
 
-        let s_all = query_dashboard(&conn, TimeRange::All, today).unwrap();
+        let s_all = query_dashboard(&conn, TimeRange::All, today, Lang::Zh).unwrap();
         assert_eq!(s_all.start_day, "2026-01-01");
         assert_eq!(s_all.kpi.proxy_total(), 670);
         assert!(s_all.chart_truncated_to_90d);
@@ -828,7 +873,7 @@ mod tests {
             );
         }
         flush_pending(&mut conn, &mut b).unwrap();
-        let snap = query_dashboard(&conn, TimeRange::Today, today).unwrap();
+        let snap = query_dashboard(&conn, TimeRange::Today, today, Lang::Zh).unwrap();
         drop(conn);
         cleanup_db(&path);
         assert_eq!(snap.apps[0].domains.len(), 45);
@@ -859,16 +904,21 @@ mod tests {
         flush_pending(&mut conn, &mut b).unwrap();
 
         // Full 7-day baseline
-        let full = query_dashboard(&conn, TimeRange::Last7Days, today).unwrap();
+        let full = query_dashboard(&conn, TimeRange::Last7Days, today, Lang::Zh).unwrap();
         assert_eq!(full.daily_series.len(), 7);
         assert_eq!(full.kpi.proxy_total(), 600);
         assert_eq!(full.kpi.direct_total(), 110);
         assert_eq!(full.apps.len(), 3);
 
         // Positive: drill into 2026-12-26
-        let drilled =
-            query_dashboard_with_drill(&conn, TimeRange::Last7Days, today, Some("2026-12-26"))
-                .unwrap();
+        let drilled = query_dashboard_with_drill(
+            &conn,
+            TimeRange::Last7Days,
+            today,
+            Some("2026-12-26"),
+            Lang::Zh,
+        )
+        .unwrap();
         assert_eq!(drilled.daily_series.len(), 7);
         assert_eq!(drilled.kpi.proxy_total(), 500);
         assert_eq!(drilled.kpi.direct_total(), 20);
@@ -878,9 +928,14 @@ mod tests {
         assert_eq!(drilled.domains[0].host, "b.example.com");
 
         // In-range day with zero traffic returns empty detail while keeping full axis
-        let empty_day =
-            query_dashboard_with_drill(&conn, TimeRange::Last7Days, today, Some("2026-12-22"))
-                .unwrap();
+        let empty_day = query_dashboard_with_drill(
+            &conn,
+            TimeRange::Last7Days,
+            today,
+            Some("2026-12-22"),
+            Lang::Zh,
+        )
+        .unwrap();
         assert_eq!(empty_day.daily_series.len(), 7);
         assert_eq!(empty_day.kpi.total(), 0);
         assert!(empty_day.apps.is_empty());
@@ -888,8 +943,14 @@ mod tests {
 
         // Negative: malformed and out-of-range drill_day fall back to full 7-day totals
         for bad in ["bad-date", "2026-11-01", "2027-01-01"] {
-            let fallback =
-                query_dashboard_with_drill(&conn, TimeRange::Last7Days, today, Some(bad)).unwrap();
+            let fallback = query_dashboard_with_drill(
+                &conn,
+                TimeRange::Last7Days,
+                today,
+                Some(bad),
+                Lang::Zh,
+            )
+            .unwrap();
             assert_eq!(fallback.kpi.proxy_total(), 600, "bad drill={bad}");
             assert_eq!(fallback.apps.len(), 3, "bad drill={bad}");
         }

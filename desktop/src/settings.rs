@@ -3,22 +3,67 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::db::TimeRange;
 use crate::i18n::Lang;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePref {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePref {
+    pub fn code(self) -> &'static str {
+        match self {
+            ThemePref::System => "system",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "system" => Some(ThemePref::System),
+            "light" => Some(ThemePref::Light),
+            "dark" => Some(ThemePref::Dark),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
     #[serde(default = "default_lang_code")]
     pub lang: String,
+    #[serde(default = "default_theme_code")]
+    pub theme: String,
+    #[serde(default = "default_range_code")]
+    pub range: String,
+    #[serde(default)]
+    pub chart_collapsed: bool,
 }
 
 fn default_lang_code() -> String {
     Lang::Zh.code().to_string()
 }
 
+fn default_theme_code() -> String {
+    ThemePref::System.code().to_string()
+}
+
+fn default_range_code() -> String {
+    TimeRange::Today.as_code().to_string()
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             lang: default_lang_code(),
+            theme: default_theme_code(),
+            range: default_range_code(),
+            chart_collapsed: false,
         }
     }
 }
@@ -26,6 +71,14 @@ impl Default for AppSettings {
 impl AppSettings {
     pub fn parsed_lang(&self) -> Lang {
         Lang::from_code(&self.lang).unwrap_or(Lang::Zh)
+    }
+
+    pub fn parsed_theme(&self) -> ThemePref {
+        ThemePref::from_code(&self.theme).unwrap_or(ThemePref::System)
+    }
+
+    pub fn parsed_range(&self) -> TimeRange {
+        TimeRange::from_code(&self.range).unwrap_or(TimeRange::Today)
     }
 }
 
@@ -96,29 +149,56 @@ mod tests {
     #[test]
     fn settings_roundtrip_and_missing_default() {
         let (dir, db) = temp_db_path("roundtrip");
-        assert_eq!(load_settings(&db).parsed_lang(), Lang::Zh);
+        let missing = load_settings(&db);
+        assert_eq!(missing.parsed_lang(), Lang::Zh);
+        assert_eq!(missing.parsed_theme(), ThemePref::System);
+        assert_eq!(missing.parsed_range(), TimeRange::Today);
+        assert!(!missing.chart_collapsed);
 
-        let en = AppSettings {
+        let custom = AppSettings {
             lang: Lang::En.code().to_string(),
+            theme: ThemePref::Dark.code().to_string(),
+            range: TimeRange::Last7Days.as_code().to_string(),
+            chart_collapsed: true,
         };
-        save_settings(&db, &en).unwrap();
+        save_settings(&db, &custom).unwrap();
         let loaded = load_settings(&db);
         let _ = fs::remove_dir_all(&dir);
 
-        assert_eq!(loaded, en);
+        assert_eq!(loaded, custom);
         assert_eq!(loaded.parsed_lang(), Lang::En);
+        assert_eq!(loaded.parsed_theme(), ThemePref::Dark);
+        assert_eq!(loaded.parsed_range(), TimeRange::Last7Days);
+        assert!(loaded.chart_collapsed);
     }
 
     #[test]
-    fn corrupt_json_and_unknown_lang_fallback_safely() {
+    fn legacy_json_corrupt_json_and_unknown_values_fallback_safely() {
         let (dir, db) = temp_db_path("corrupt");
         fs::create_dir_all(&dir).unwrap();
         let cfg = settings_path_for_db(&db);
+
+        // Legacy v0.6.0 file with only `lang`
+        fs::write(&cfg, r#"{"lang":"en"}"#).unwrap();
+        let legacy = load_settings(&db);
+        assert_eq!(legacy.parsed_lang(), Lang::En);
+        assert_eq!(legacy.parsed_theme(), ThemePref::System);
+        assert_eq!(legacy.parsed_range(), TimeRange::Today);
+        assert!(!legacy.chart_collapsed);
+
         fs::write(&cfg, "{invalid-json").unwrap();
         assert_eq!(load_settings(&db).parsed_lang(), Lang::Zh);
 
-        fs::write(&cfg, r#"{"lang":"xx-invalid"}"#).unwrap();
-        assert_eq!(load_settings(&db).parsed_lang(), Lang::Zh);
+        fs::write(
+            &cfg,
+            r#"{"lang":"xx-invalid","theme":"sepia","range":"century","chart_collapsed":true}"#,
+        )
+        .unwrap();
+        let partial = load_settings(&db);
+        assert_eq!(partial.parsed_lang(), Lang::Zh);
+        assert_eq!(partial.parsed_theme(), ThemePref::System);
+        assert_eq!(partial.parsed_range(), TimeRange::Today);
+        assert!(partial.chart_collapsed);
         let _ = fs::remove_dir_all(&dir);
     }
 }

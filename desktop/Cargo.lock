@@ -924,7 +924,7 @@ dependencies = [
 name = "clash-traffic-stats-desktop"
 version = "0.6.0"
 dependencies = [
- "crossbeam-channel",
+ "async-channel",
  "gpui-kit",
  "jiff 1.1.1",
  "libc",

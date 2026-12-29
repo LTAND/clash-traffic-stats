@@ -3,18 +3,15 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::Sender;
+use async_channel::Sender;
+
+use crate::app_command::AppCommand;
+#[cfg(windows)]
+use crate::platform::windows::to_wide_null;
 
 pub const MUTEX_NAME: &str = "Local\\ClashTrafficStatsDesktopMutex";
 pub const ACTIVATE_EVENT_NAME: &str = "Local\\ClashTrafficStatsDesktopActivateEvent";
 pub const QUIT_EVENT_NAME: &str = "Local\\ClashTrafficStatsDesktopQuitEvent";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AppCommand {
-    ShowWindow,
-    ToggleAutostart,
-    Quit,
-}
 
 pub enum AcquireResult {
     Primary(SingleInstanceGuard),
@@ -36,7 +33,7 @@ pub struct SingleInstanceGuard {
     watcher: Option<JoinHandle<()>>,
 }
 
-#[allow(dead_code)]
+#[cfg(any(test, unix))]
 fn sanitize_ipc_tag(raw: &str) -> String {
     let trimmed = raw.strip_prefix("Local\\").unwrap_or(raw);
     let cleaned: String = trimmed
@@ -99,11 +96,6 @@ fn unix_lock_path(mutex_name: &str) -> std::path::PathBuf {
 #[cfg(unix)]
 fn unix_socket_path(event_name: &str) -> std::path::PathBuf {
     unix_ipc_dir().join(format!("{}.sock", sanitize_ipc_tag(event_name)))
-}
-
-#[cfg(windows)]
-pub(crate) fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 #[cfg(windows)]
@@ -250,9 +242,9 @@ impl SingleInstanceGuard {
                             break;
                         }
                         if res == 0 {
-                            let _ = tx.send(AppCommand::ShowWindow);
+                            let _ = tx.try_send(AppCommand::ShowWindow);
                         } else if res == 1 {
-                            let _ = tx.send(AppCommand::Quit);
+                            let _ = tx.try_send(AppCommand::Quit);
                             break;
                         }
                     }
@@ -331,12 +323,12 @@ impl SingleInstanceGuard {
                     match line.trim() {
                         "ACTIVATE" => {
                             if let Some(tx) = &cmd_tx {
-                                let _ = tx.send(AppCommand::ShowWindow);
+                                let _ = tx.try_send(AppCommand::ShowWindow);
                             }
                         }
                         "QUIT" => {
                             if let Some(tx) = &cmd_tx {
-                                let _ = tx.send(AppCommand::Quit);
+                                let _ = tx.try_send(AppCommand::Quit);
                             }
                             break;
                         }
@@ -414,7 +406,7 @@ mod tests {
         let m = format!("Local\\ClashTrafficStatsTestMutex_{suf}");
         let a = format!("Local\\ClashTrafficStatsTestAct_{suf}");
         let q = format!("Local\\ClashTrafficStatsTestQuit_{suf}");
-        let (tx, _rx) = crossbeam_channel::unbounded();
+        let (tx, _rx) = async_channel::unbounded();
 
         let first = SingleInstanceGuard::try_acquire_named(&m, &a, &q, Some(tx));
         let guard = match first {
@@ -437,7 +429,7 @@ mod tests {
         let m = format!("Local\\ClashTrafficStatsTestQMutex_{suf}");
         let a = format!("Local\\ClashTrafficStatsTestQAct_{suf}");
         let q = format!("Local\\ClashTrafficStatsTestQQuit_{suf}");
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let (tx, rx) = async_channel::unbounded();
 
         let guard = match SingleInstanceGuard::try_acquire_named(&m, &a, &q, Some(tx)) {
             AcquireResult::Primary(g) => g,
@@ -445,7 +437,14 @@ mod tests {
         };
 
         assert!(signal_quit_named(&q));
-        let cmd = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let cmd = loop {
+            match rx.try_recv() {
+                Ok(c) => break c,
+                Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(15)),
+                Err(e) => panic!("timed out waiting for Quit command: {e}"),
+            }
+        };
         assert_eq!(cmd, AppCommand::Quit);
 
         drop(guard);

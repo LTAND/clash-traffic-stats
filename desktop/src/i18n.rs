@@ -30,20 +30,6 @@ impl Lang {
         }
     }
 
-    pub fn as_u8(self) -> u8 {
-        match self {
-            Lang::Zh => 0,
-            Lang::En => 1,
-        }
-    }
-
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Lang::En,
-            _ => Lang::Zh,
-        }
-    }
-
     pub fn texts(self) -> &'static UiTexts {
         match self {
             Lang::Zh => &ZH_TEXTS,
@@ -82,22 +68,111 @@ impl Lang {
         }
     }
 
-    pub fn format_waiting_api_banner(self, controller: &str, detail: &str) -> String {
+    pub fn format_waiting_api_banner(self, controller: &str, detail: Option<&str>) -> String {
+        let d = detail.unwrap_or("").trim();
         match self {
             Lang::Zh => {
-                if detail.is_empty() {
+                if d.is_empty() {
                     format!("请在 Clash Verge → 设置 → 外部控制 中开启并保存 ({controller})，程序会自动重连。")
                 } else {
-                    format!("请在 Clash Verge → 设置 → 外部控制 中开启并保存 ({controller})，程序会自动重连。 [{detail}]")
+                    format!("请在 Clash Verge → 设置 → 外部控制 中开启并保存 ({controller})，程序会自动重连。 [{d}]")
                 }
             }
             Lang::En => {
-                if detail.is_empty() {
+                if d.is_empty() {
                     format!("Enable External Controller in Clash Verge → Settings ({controller}). Reconnecting automatically.")
                 } else {
-                    format!("Enable External Controller in Clash Verge → Settings ({controller}). Reconnecting automatically. [{detail}]")
+                    format!("Enable External Controller in Clash Verge → Settings ({controller}). Reconnecting automatically. [{d}]")
                 }
             }
+        }
+    }
+
+    pub fn format_collector_issue(self, issue: &crate::collector::CollectorIssue) -> String {
+        use crate::collector::{CollectorIssue, FetchError};
+        match (self, issue) {
+            (Lang::Zh, CollectorIssue::DbOpen(e)) => format!("无法打开本地 SQLite 数据库: {e}"),
+            (Lang::En, CollectorIssue::DbOpen(e)) => format!("Failed to open local SQLite database: {e}"),
+            (Lang::Zh, CollectorIssue::DbWrite(e)) => format!("写入 SQLite 失败: {e}"),
+            (Lang::En, CollectorIssue::DbWrite(e)) => format!("Failed to write to SQLite: {e}"),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::SecurityBlocked(addr))) => format!(
+                "已拦截非本机回环地址 ({addr})。为保证安全，仅允许连接 127.0.0.1 / localhost / ::1。"
+            ),
+            (Lang::En, CollectorIssue::Fetch(FetchError::SecurityBlocked(addr))) => format!(
+                "Blocked non-loopback address ({addr}). For security, only 127.0.0.1 / localhost / ::1 are allowed."
+            ),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::Unauthorized(code))) => format!(
+                "Clash 外部控制返回 HTTP {code}，密钥 (secret) 不匹配或无权限。请检查 Clash Verge 设置。"
+            ),
+            (Lang::En, CollectorIssue::Fetch(FetchError::Unauthorized(code))) => format!(
+                "Clash External Controller returned HTTP {code}. Secret mismatch or unauthorized — check Clash Verge settings."
+            ),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::HttpStatus(code))) => format!("HTTP {code}"),
+            (Lang::En, CollectorIssue::Fetch(FetchError::HttpStatus(code))) => format!("HTTP {code}"),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::AddressResolve(e))) => format!("地址解析失败: {e}"),
+            (Lang::En, CollectorIssue::Fetch(FetchError::AddressResolve(e))) => format!("Failed to resolve address: {e}"),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::ConnectFailed(e))) => format!("无法连接外部控制端口: {e}"),
+            (Lang::En, CollectorIssue::Fetch(FetchError::ConnectFailed(e))) => format!("Failed to connect to controller: {e}"),
+            #[cfg(unix)]
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::UnixSocketConnect { path, err })) => {
+                format!("无法连接 Unix Socket ({path}): {err}")
+            }
+            #[cfg(unix)]
+            (Lang::En, CollectorIssue::Fetch(FetchError::UnixSocketConnect { path, err })) => {
+                format!("Failed to connect to Unix socket ({path}): {err}")
+            }
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::RequestWrite(e))) => format!("请求发送失败: {e}"),
+            (Lang::En, CollectorIssue::Fetch(FetchError::RequestWrite(e))) => format!("Failed to send request: {e}"),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::ResponseRead(e))) => format!("读取响应失败: {e}"),
+            (Lang::En, CollectorIssue::Fetch(FetchError::ResponseRead(e))) => format!("Failed to read response: {e}"),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::ConnectionClosed)) => "连接已关闭 (EOF)".to_string(),
+            (Lang::En, CollectorIssue::Fetch(FetchError::ConnectionClosed)) => "Connection closed (EOF)".to_string(),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::InvalidHttp(reason))) => format!("无效的 HTTP 响应: {reason}"),
+            (Lang::En, CollectorIssue::Fetch(FetchError::InvalidHttp(reason))) => format!("Invalid HTTP response: {reason}"),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::ResponseTooLarge)) => "响应体过大".to_string(),
+            (Lang::En, CollectorIssue::Fetch(FetchError::ResponseTooLarge)) => "Response body too large".to_string(),
+            (Lang::Zh, CollectorIssue::Fetch(FetchError::JsonParse(e))) => format!("JSON 解析失败: {e}"),
+            (Lang::En, CollectorIssue::Fetch(FetchError::JsonParse(e))) => format!("JSON parse error: {e}"),
+        }
+    }
+
+    pub fn format_autostart_error(self, err: &crate::autostart::AutostartError) -> String {
+        use crate::autostart::AutostartError;
+        match (self, err) {
+            #[cfg(unix)]
+            (Lang::Zh, AutostartError::HomeDirUnavailable) => "无法确定用户配置目录".to_string(),
+            #[cfg(unix)]
+            (Lang::En, AutostartError::HomeDirUnavailable) => "Unable to resolve user config directory".to_string(),
+            (Lang::Zh, AutostartError::ExePathUnavailable(e)) => format!("无法获取程序路径: {e}"),
+            (Lang::En, AutostartError::ExePathUnavailable(e)) => format!("Unable to determine executable path: {e}"),
+            #[cfg(windows)]
+            (Lang::Zh, AutostartError::RegistryOpen(code)) => format!("无法打开启动项注册表键 (错误码 {code})"),
+            #[cfg(windows)]
+            (Lang::En, AutostartError::RegistryOpen(code)) => format!("Failed to open Run registry key (error {code})"),
+            #[cfg(windows)]
+            (Lang::Zh, AutostartError::RegistryWrite(code)) => format!("写入开机自启失败 (错误码 {code})"),
+            #[cfg(windows)]
+            (Lang::En, AutostartError::RegistryWrite(code)) => format!("Failed to write autostart entry (error {code})"),
+            #[cfg(windows)]
+            (Lang::Zh, AutostartError::RegistryDelete(code)) => format!("移除开机自启失败 (错误码 {code})"),
+            #[cfg(windows)]
+            (Lang::En, AutostartError::RegistryDelete(code)) => format!("Failed to remove autostart entry (error {code})"),
+            #[cfg(unix)]
+            (Lang::Zh, AutostartError::IoCreateDir(e)) => format!("无法创建自启目录: {e}"),
+            #[cfg(unix)]
+            (Lang::En, AutostartError::IoCreateDir(e)) => format!("Failed to create autostart directory: {e}"),
+            #[cfg(unix)]
+            (Lang::Zh, AutostartError::IoWrite(e)) => format!("写入自启配置失败: {e}"),
+            #[cfg(unix)]
+            (Lang::En, AutostartError::IoWrite(e)) => format!("Failed to write autostart file: {e}"),
+            #[cfg(unix)]
+            (Lang::Zh, AutostartError::IoRemove(e)) => format!("移除自启配置失败: {e}"),
+            #[cfg(unix)]
+            (Lang::En, AutostartError::IoRemove(e)) => format!("Failed to remove autostart file: {e}"),
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            (Lang::Zh, AutostartError::UnsupportedPlatform) => "当前平台暂不支持开机自启".to_string(),
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            (Lang::En, AutostartError::UnsupportedPlatform) => "Autostart is not supported on this platform".to_string(),
         }
     }
 
@@ -216,8 +291,8 @@ impl Lang {
     pub fn format_update_error(self, err: &crate::updater::UpdateError) -> String {
         use crate::updater::UpdateError;
         match (self, err) {
-            (Lang::Zh, UpdateError::Network(code)) => format!("网络请求失败 (WinHTTP 错误码 {code})"),
-            (Lang::En, UpdateError::Network(code)) => format!("Network request failed (WinHTTP error {code})"),
+            (Lang::Zh, UpdateError::Network(code)) => format!("网络请求失败 (错误码 {code})"),
+            (Lang::En, UpdateError::Network(code)) => format!("Network request failed (error {code})"),
             (Lang::Zh, UpdateError::HttpStatus(code)) => format!("GitHub API 返回异常状态码 (HTTP {code})"),
             (Lang::En, UpdateError::HttpStatus(code)) => format!("GitHub API returned HTTP {code}"),
             (Lang::Zh, UpdateError::RateLimited(code)) => format!("请求过于频繁，已触发 GitHub 限流 (HTTP {code})"),
@@ -568,10 +643,6 @@ mod tests {
         assert_eq!(Lang::from_code("fr"), None);
         assert_eq!(Lang::from_code(""), None);
 
-        assert_eq!(Lang::from_u8(Lang::Zh.as_u8()), Lang::Zh);
-        assert_eq!(Lang::from_u8(Lang::En.as_u8()), Lang::En);
-        assert_eq!(Lang::from_u8(255), Lang::Zh);
-
         assert_eq!(Lang::Zh.toggle(), Lang::En);
         assert_eq!(Lang::En.toggle(), Lang::Zh);
     }
@@ -641,6 +712,39 @@ mod tests {
         assert_ne!(
             Lang::Zh.format_update_available_msg("0.1.0", "0.2.0"),
             Lang::En.format_update_available_msg("0.1.0", "0.2.0")
+        );
+    }
+
+    #[test]
+    fn collector_and_autostart_errors_are_localized() {
+        use crate::autostart::AutostartError;
+        use crate::collector::{CollectorIssue, FetchError};
+
+        for issue in [
+            CollectorIssue::DbOpen("disk".into()),
+            CollectorIssue::DbWrite("readonly".into()),
+            CollectorIssue::Fetch(FetchError::SecurityBlocked("0.0.0.0:9097".into())),
+            CollectorIssue::Fetch(FetchError::Unauthorized(401)),
+            CollectorIssue::Fetch(FetchError::AddressResolve("nx".into())),
+            CollectorIssue::Fetch(FetchError::ConnectFailed("refused".into())),
+            CollectorIssue::Fetch(FetchError::RequestWrite("broken pipe".into())),
+            CollectorIssue::Fetch(FetchError::ResponseRead("timeout".into())),
+            CollectorIssue::Fetch(FetchError::ConnectionClosed),
+            CollectorIssue::Fetch(FetchError::InvalidHttp("bad status")),
+            CollectorIssue::Fetch(FetchError::ResponseTooLarge),
+            CollectorIssue::Fetch(FetchError::JsonParse("eof".into())),
+        ] {
+            let z = Lang::Zh.format_collector_issue(&issue);
+            let e = Lang::En.format_collector_issue(&issue);
+            assert!(!z.is_empty());
+            assert!(!e.is_empty());
+            assert_ne!(z, e, "expected localized text for {issue:?}");
+        }
+
+        let err = AutostartError::ExePathUnavailable("missing".into());
+        assert_ne!(
+            Lang::Zh.format_autostart_error(&err),
+            Lang::En.format_autostart_error(&err)
         );
     }
 }

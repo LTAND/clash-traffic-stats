@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_catalog;
+mod app_command;
 mod autostart;
 mod collector;
 mod config;
 mod db;
 mod i18n;
-mod pe_meta;
+mod platform;
 mod settings;
 mod single_instance;
 mod tray;
@@ -13,24 +15,25 @@ mod ui;
 mod updater;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use async_channel::Sender;
 use gpui_kit::*;
 
+use crate::app_command::AppCommand;
 use crate::collector::{spawn_collector, CollectorHandle};
 use crate::config::{default_clash_verge_dir, LaunchOptions};
-use crate::i18n::Lang;
-use crate::single_instance::{AcquireResult, AppCommand, SingleInstanceGuard};
+use crate::single_instance::{AcquireResult, SingleInstanceGuard};
 use crate::tray::TrayController;
 use crate::ui::format::format_bytes;
-use crate::ui::TrafficDashboardView;
+use crate::ui::{TrafficDashboardView, UiSessionState};
 
 fn open_or_focus_window(
     db_path: PathBuf,
     is_portable: bool,
-    shared_lang: Arc<AtomicU8>,
+    session: Arc<Mutex<UiSessionState>>,
+    cmd_tx: Sender<AppCommand>,
     collector: Arc<Mutex<CollectorHandle>>,
     cx: &mut App,
 ) {
@@ -42,7 +45,7 @@ fn open_or_focus_window(
         return;
     }
 
-    let cur_lang = Lang::from_u8(shared_lang.load(Ordering::Relaxed));
+    let cur_lang = session.lock().map(|s| s.lang).unwrap_or_default();
     let bounds = Bounds::centered(None, size(px(1120.), px(740.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -55,10 +58,31 @@ fn open_or_focus_window(
     };
 
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| TrafficDashboardView::new(db_path, is_portable, shared_lang, collector, window, cx))
+        cx.new(|cx| {
+            TrafficDashboardView::new(db_path, is_portable, session, cmd_tx, collector, window, cx)
+        })
     })
     .detach_and_log_err(cx);
     cx.activate(true);
+}
+
+fn refresh_tray_tooltip(
+    tray: &Option<TrayController>,
+    collector: &Arc<Mutex<CollectorHandle>>,
+    session: &Arc<Mutex<UiSessionState>>,
+) {
+    let Some(t) = tray.as_ref() else {
+        return;
+    };
+    let lang = session.lock().map(|s| s.lang).unwrap_or_default();
+    if let Ok(c) = collector.lock() {
+        let st = c.snapshot_status();
+        let tip = lang.format_tray_tooltip(
+            &format_bytes(st.today_proxy_bytes),
+            &format_bytes(st.today_direct_bytes),
+        );
+        t.set_tooltip(&tip);
+    }
 }
 
 fn main() {
@@ -82,142 +106,132 @@ fn main() {
         }
     }
 
-    let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded::<AppCommand>();
+    let (cmd_tx, cmd_rx) = async_channel::unbounded::<AppCommand>();
     let _instance_guard = match SingleInstanceGuard::acquire(cmd_tx.clone()) {
         AcquireResult::Primary(guard) => guard,
-        AcquireResult::AlreadyRunning => {
-            // Existing instance was signaled via Win32 event to focus its window
-            return;
-        }
+        AcquireResult::AlreadyRunning => return,
     };
 
     let db_path = opts.db_path;
     let is_portable = opts.is_portable;
-    let initial_lang = settings::load_settings(&db_path).parsed_lang();
-    let shared_lang = Arc::new(AtomicU8::new(initial_lang.as_u8()));
+    let initial_settings = settings::load_settings(&db_path);
+    let initial_lang = initial_settings.parsed_lang();
+    let initial_autostart = autostart::is_autostart_enabled();
+    let session = Arc::new(Mutex::new(UiSessionState::from_settings(
+        &initial_settings,
+        initial_autostart,
+    )));
 
     let verge_dir = default_clash_verge_dir();
-    let collector = Arc::new(Mutex::new(spawn_collector(db_path.clone(), verge_dir)));
-    let collector_for_exit = Arc::clone(&collector);
-    let collector_for_loop = Arc::clone(&collector);
-    let db_path_for_loop = db_path.clone();
-    let shared_lang_for_loop = Arc::clone(&shared_lang);
-    let start_minimized = opts.minimized;
+    let collector = Arc::new(Mutex::new(spawn_collector(
+        db_path.clone(),
+        verge_dir,
+        Some(cmd_tx.clone()),
+    )));
 
+    let start_minimized = opts.minimized;
     let db_for_reopen = db_path.clone();
-    let lang_for_reopen = Arc::clone(&shared_lang);
+    let session_for_reopen = Arc::clone(&session);
+    let tx_for_reopen = cmd_tx.clone();
     let coll_for_reopen = Arc::clone(&collector);
+
+    let db_for_loop = db_path.clone();
+    let session_for_loop = Arc::clone(&session);
+    let tx_for_loop = cmd_tx.clone();
+    let coll_for_loop = Arc::clone(&collector);
+    let coll_for_exit = Arc::clone(&collector);
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     app.on_reopen(move |cx| {
         open_or_focus_window(
             db_for_reopen.clone(),
             is_portable,
-            Arc::clone(&lang_for_reopen),
+            Arc::clone(&session_for_reopen),
+            tx_for_reopen.clone(),
             Arc::clone(&coll_for_reopen),
             cx,
         );
     });
     app.run(move |cx| {
-            gpui_kit::init(cx);
+        gpui_kit::init(cx);
 
-            let tray = TrayController::new(autostart::is_autostart_enabled(), initial_lang).ok();
-            if tray.is_some() {
-                // Keep running in the system tray when the main window is closed.
-                cx.set_quit_mode(QuitMode::Explicit);
-            }
+        let tray = TrayController::new(initial_autostart, initial_lang, cmd_tx.clone()).ok();
+        if tray.is_some() {
+            // Keep running in the system tray when the main window is closed.
+            cx.set_quit_mode(QuitMode::Explicit);
+        }
 
-            if !start_minimized {
-                open_or_focus_window(
-                    db_path.clone(),
-                    is_portable,
-                    Arc::clone(&shared_lang),
-                    Arc::clone(&collector),
-                    cx,
-                );
-            }
+        if !start_minimized {
+            open_or_focus_window(
+                db_path.clone(),
+                is_portable,
+                Arc::clone(&session),
+                cmd_tx.clone(),
+                Arc::clone(&collector),
+                cx,
+            );
+        }
 
-            // Pump tray events, menu actions, language sync, and single-instance events on the UI thread
-            let tray_handle = std::rc::Rc::new(tray);
-            cx.spawn(async move |cx| {
-                let mut last_tooltip = Instant::now() - Duration::from_secs(10);
-                let mut last_tray_lang = initial_lang;
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(150))
-                        .await;
-
-                    let mut cmds = Vec::new();
-                    while let Ok(c) = cmd_rx.try_recv() {
-                        cmds.push(c);
+        let tray_handle = std::rc::Rc::new(tray);
+        cx.spawn(async move |cx| {
+            while let Ok(cmd) = cmd_rx.recv().await {
+                let mut should_quit = false;
+                cx.update(|cx| match cmd {
+                    AppCommand::ShowWindow => {
+                        open_or_focus_window(
+                            db_for_loop.clone(),
+                            is_portable,
+                            Arc::clone(&session_for_loop),
+                            tx_for_loop.clone(),
+                            Arc::clone(&coll_for_loop),
+                            cx,
+                        );
                     }
-                    if let Some(t) = tray_handle.as_ref() {
-                        cmds.extend(t.drain_commands());
-                    }
-
-                    let mut should_quit = false;
-                    cx.update(|cx| {
-                        let cur_lang = Lang::from_u8(shared_lang_for_loop.load(Ordering::Relaxed));
-                        if cur_lang != last_tray_lang {
-                            last_tray_lang = cur_lang;
+                    AppCommand::ToggleAutostart => {
+                        if let Ok(enabled) = autostart::toggle_autostart() {
+                            if let Ok(mut s) = session_for_loop.lock() {
+                                s.autostart_enabled = enabled;
+                            }
                             if let Some(t) = tray_handle.as_ref() {
-                                t.set_lang(cur_lang);
-                                // Refresh tooltip immediately in the new language
-                                last_tooltip = Instant::now() - Duration::from_secs(10);
+                                t.set_autostart_checked(enabled);
+                            }
+                            if let Some(handle) = cx.windows().into_iter().next() {
+                                let _ = handle.update(cx, |_, _, cx| {
+                                    cx.refresh_windows();
+                                });
                             }
                         }
-
-                        for cmd in cmds {
-                            match cmd {
-                                AppCommand::ShowWindow => {
-                                    open_or_focus_window(
-                                        db_path_for_loop.clone(),
-                                        is_portable,
-                                        Arc::clone(&shared_lang_for_loop),
-                                        Arc::clone(&collector_for_loop),
-                                        cx,
-                                    );
-                                }
-                                AppCommand::ToggleAutostart => {
-                                    if let Ok(enabled) = autostart::toggle_autostart()
-                                        && let Some(t) = tray_handle.as_ref()
-                                    {
-                                        t.set_autostart_checked(enabled);
-                                    }
-                                }
-                                AppCommand::Quit => {
-                                    should_quit = true;
-                                }
-                            }
-                        }
-
-                        if last_tooltip.elapsed() >= Duration::from_secs(5) {
-                            last_tooltip = Instant::now();
-                            if let Some(t) = tray_handle.as_ref() {
-                                if let Ok(c) = collector_for_loop.lock() {
-                                    let st = c.snapshot_status();
-                                    let tip = cur_lang.format_tray_tooltip(
-                                        &format_bytes(st.today_proxy_bytes),
-                                        &format_bytes(st.today_direct_bytes),
-                                    );
-                                    t.set_tooltip(&tip);
-                                }
-                                t.set_autostart_checked(autostart::is_autostart_enabled());
-                            }
-                        }
-
-                        if should_quit {
-                            if let Ok(mut c) = collector_for_exit.lock() {
-                                c.shutdown();
-                            }
-                            cx.quit();
-                        }
-                    });
-                    if should_quit {
-                        break;
                     }
+                    AppCommand::SyncAutostart(enabled) => {
+                        if let Ok(mut s) = session_for_loop.lock() {
+                            s.autostart_enabled = enabled;
+                        }
+                        if let Some(t) = tray_handle.as_ref() {
+                            t.set_autostart_checked(enabled);
+                        }
+                    }
+                    AppCommand::SyncLang(lang) => {
+                        if let Some(t) = tray_handle.as_ref() {
+                            t.set_lang(lang);
+                        }
+                        refresh_tray_tooltip(&tray_handle, &coll_for_loop, &session_for_loop);
+                    }
+                    AppCommand::RefreshTrayTooltip => {
+                        refresh_tray_tooltip(&tray_handle, &coll_for_loop, &session_for_loop);
+                    }
+                    AppCommand::Quit => {
+                        if let Ok(mut c) = coll_for_exit.lock() {
+                            c.shutdown();
+                        }
+                        should_quit = true;
+                        cx.quit();
+                    }
+                });
+                if should_quit {
+                    break;
                 }
-            })
-            .detach();
-        });
+            }
+        })
+        .detach();
+    });
 }

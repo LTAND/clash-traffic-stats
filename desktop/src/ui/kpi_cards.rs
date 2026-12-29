@@ -2,6 +2,7 @@ use gpui_kit::component::chart::PieChart;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 
+use crate::db::TimeRange;
 use crate::i18n::Lang;
 
 use super::format::format_bytes;
@@ -254,6 +255,29 @@ impl TrafficDashboardView {
         };
 
         let kpi = &self.snapshot.kpi;
+        let overlay_pending = self.range == TimeRange::Today
+            && self.selected_day.is_none()
+            && self.status.pending_today_iso == self.snapshot.end_day
+            && self.status.flush_gen == self.loaded_flush_gen;
+        let (proxy_up, proxy_down, direct_up, direct_down) = if overlay_pending {
+            let p = &self.status.pending_today;
+            (
+                kpi.proxy_up.saturating_add(p.proxy_up),
+                kpi.proxy_down.saturating_add(p.proxy_down),
+                kpi.direct_up.saturating_add(p.direct_up),
+                kpi.direct_down.saturating_add(p.direct_down),
+            )
+        } else {
+            (kpi.proxy_up, kpi.proxy_down, kpi.direct_up, kpi.direct_down)
+        };
+        let proxy_total = proxy_up.saturating_add(proxy_down);
+        let direct_total = direct_up.saturating_add(direct_down);
+        let combined_total = proxy_total.saturating_add(direct_total);
+        let proxy_ratio = if combined_total == 0 {
+            0.0
+        } else {
+            (proxy_total as f64 / combined_total as f64) * 100.0
+        };
         let top_app_text = self
             .lang
             .format_top_proxy_app(kpi.top_proxy_app.as_deref(), &format_bytes(kpi.top_proxy_bytes));
@@ -268,11 +292,11 @@ impl TrafficDashboardView {
                 pal.proxy,
                 IconName::Globe,
                 t.kpi_proxy_title,
-                format_bytes(kpi.proxy_total()),
+                format_bytes(proxy_total),
                 format!(
                     "↓ {} / ↑ {}",
-                    format_bytes(kpi.proxy_down),
-                    format_bytes(kpi.proxy_up)
+                    format_bytes(proxy_down),
+                    format_bytes(proxy_up)
                 ),
             ))
             .child(kpi_card(
@@ -281,19 +305,19 @@ impl TrafficDashboardView {
                 pal.direct,
                 IconName::Network,
                 t.kpi_direct_title,
-                format_bytes(kpi.direct_total()),
+                format_bytes(direct_total),
                 format!(
                     "↓ {} / ↑ {}",
-                    format_bytes(kpi.direct_down),
-                    format_bytes(kpi.direct_up)
+                    format_bytes(direct_down),
+                    format_bytes(direct_up)
                 ),
             ))
             .child(render_ratio_kpi_card(
                 self.lang,
                 pal,
-                kpi.proxy_total(),
-                kpi.direct_total(),
-                kpi.proxy_ratio_percent(),
+                proxy_total,
+                direct_total,
+                proxy_ratio,
             ))
             .child(kpi_card(
                 pal,

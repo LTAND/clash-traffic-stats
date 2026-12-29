@@ -49,8 +49,14 @@ impl TrafficDashboardView {
                 ),
                 Some((
                     false,
-                    self.lang
-                        .format_waiting_api_banner(&self.status.controller, &self.status.detail),
+                    self.lang.format_waiting_api_banner(
+                        &self.status.controller,
+                        self.status
+                            .issue
+                            .as_ref()
+                            .map(|i| self.lang.format_collector_issue(i))
+                            .as_deref(),
+                    ),
                 )),
             ),
             CollectorPhase::SecurityBlocked => (
@@ -61,7 +67,14 @@ impl TrafficDashboardView {
                         .child(Icon::new(IconName::CircleX).xsmall())
                         .child(self.lang.format_security_blocked(&self.status.controller)),
                 ),
-                Some((true, self.status.detail.clone())),
+                Some((
+                    true,
+                    self.status
+                        .issue
+                        .as_ref()
+                        .map(|i| self.lang.format_collector_issue(i))
+                        .unwrap_or_default(),
+                )),
             ),
             CollectorPhase::AuthFailed => (
                 Tag::danger().outline().rounded_full().small().child(
@@ -71,7 +84,14 @@ impl TrafficDashboardView {
                         .child(Icon::new(IconName::CircleX).xsmall())
                         .child(t.status_auth_failed),
                 ),
-                Some((true, self.status.detail.clone())),
+                Some((
+                    true,
+                    self.status
+                        .issue
+                        .as_ref()
+                        .map(|i| self.lang.format_collector_issue(i))
+                        .unwrap_or_default(),
+                )),
             ),
             CollectorPhase::DbError => (
                 Tag::danger().outline().rounded_full().small().child(
@@ -81,7 +101,14 @@ impl TrafficDashboardView {
                         .child(Icon::new(IconName::CircleAlert).xsmall())
                         .child(t.status_db_error),
                 ),
-                Some((true, self.status.detail.clone())),
+                Some((
+                    true,
+                    self.status
+                        .issue
+                        .as_ref()
+                        .map(|i| self.lang.format_collector_issue(i))
+                        .unwrap_or_default(),
+                )),
             ),
         }
     }
@@ -156,7 +183,12 @@ impl TrafficDashboardView {
                         .child(
                             Switch::new("autostart-switch")
                                 .small()
-                                .checked(self.autostart_enabled)
+                                .checked(
+                                    self.session
+                                        .lock()
+                                        .map(|s| s.autostart_enabled)
+                                        .unwrap_or(self.autostart_enabled),
+                                )
                                 .label(t.autostart_label)
                                 .tooltip(t.autostart_tooltip)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -171,7 +203,7 @@ impl TrafficDashboardView {
                                 .tooltip(t.refresh_tooltip)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let msg = this.lang.texts().refresh_toast;
-                                    this.reload_data(true, cx);
+                                    this.trigger_async_reload(true, cx);
                                     window.push_notification(Notification::success(msg), cx);
                                     cx.notify();
                                 })),

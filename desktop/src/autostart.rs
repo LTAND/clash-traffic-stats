@@ -1,4 +1,8 @@
+#[cfg(any(test, target_os = "macos", target_os = "linux", windows))]
 use std::path::Path;
+
+#[cfg(any(test, target_os = "macos"))]
+use crate::platform::{xml_escape, xml_unescape};
 
 #[cfg(windows)]
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -6,28 +10,31 @@ const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE_NAME: &str = "ClashTrafficStats";
 #[cfg(windows)]
 const LEGACY_VALUE_NAME: &str = "ClashTrafficStatsDesktop";
-#[allow(dead_code)]
+#[cfg(any(test, target_os = "macos"))]
 const MACOS_AGENT_LABEL: &str = "io.github.ltand.clash-traffic-stats";
 
-#[allow(dead_code)]
-fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutostartError {
+    #[cfg(unix)]
+    HomeDirUnavailable,
+    ExePathUnavailable(String),
+    #[cfg(windows)]
+    RegistryOpen(u32),
+    #[cfg(windows)]
+    RegistryWrite(u32),
+    #[cfg(windows)]
+    RegistryDelete(u32),
+    #[cfg(unix)]
+    IoCreateDir(String),
+    #[cfg(unix)]
+    IoWrite(String),
+    #[cfg(unix)]
+    IoRemove(String),
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    UnsupportedPlatform,
 }
 
-#[allow(dead_code)]
-fn xml_unescape(s: &str) -> String {
-    s.replace("&apos;", "'")
-        .replace("&quot;", "\"")
-        .replace("&gt;", ">")
-        .replace("&lt;", "<")
-        .replace("&amp;", "&")
-}
-
-#[allow(dead_code)]
+#[cfg(any(test, target_os = "macos"))]
 pub fn build_macos_launch_agent_plist(exe: &Path) -> String {
     let exe_esc = xml_escape(&exe.to_string_lossy());
     format!(
@@ -50,7 +57,7 @@ pub fn build_macos_launch_agent_plist(exe: &Path) -> String {
     )
 }
 
-#[allow(dead_code)]
+#[cfg(any(test, target_os = "macos"))]
 pub fn plist_matches_exe(plist_xml: &str, current_exe: &Path) -> bool {
     let Some(run_idx) = plist_xml.find("<key>RunAtLoad</key>") else {
         return false;
@@ -85,7 +92,7 @@ pub fn plist_matches_exe(plist_xml: &str, current_exe: &Path) -> bool {
         && values.iter().any(|v| v == "--minimized")
 }
 
-#[allow(dead_code)]
+#[cfg(any(test, target_os = "linux"))]
 fn escape_desktop_exec_arg(raw: &str) -> String {
     if !raw.contains([' ', '\t', '"', '\\', '$', '`']) {
         return raw.to_string();
@@ -102,7 +109,7 @@ fn escape_desktop_exec_arg(raw: &str) -> String {
     out
 }
 
-#[allow(dead_code)]
+#[cfg(any(test, target_os = "linux"))]
 pub fn build_linux_desktop_entry(exe: &Path) -> String {
     let exec_path = escape_desktop_exec_arg(&exe.to_string_lossy());
     format!(
@@ -117,7 +124,7 @@ pub fn build_linux_desktop_entry(exe: &Path) -> String {
     )
 }
 
-#[allow(dead_code)]
+#[cfg(any(test, target_os = "linux"))]
 pub fn desktop_entry_matches_exe(content: &str, current_exe: &Path) -> bool {
     let mut exec_line: Option<&str> = None;
     for line in content.lines() {
@@ -165,7 +172,7 @@ pub fn desktop_entry_matches_exe(content: &str, current_exe: &Path) -> bool {
 }
 
 /// Returns true only when the registry Run command line points to `current_exe`.
-#[allow(dead_code)]
+#[cfg(any(test, windows))]
 pub fn command_matches_exe(reg_value: &str, current_exe: &Path) -> bool {
     let trimmed = reg_value.trim();
     if trimmed.is_empty() {
@@ -188,7 +195,7 @@ pub fn command_matches_exe(reg_value: &str, current_exe: &Path) -> bool {
 
 #[cfg(windows)]
 pub fn is_autostart_enabled() -> bool {
-    use crate::single_instance::to_wide_null;
+    use crate::platform::windows::to_wide_null;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
@@ -252,8 +259,8 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 #[cfg(windows)]
-pub fn set_autostart(enabled: bool) -> Result<(), String> {
-    use crate::single_instance::to_wide_null;
+pub fn set_autostart(enabled: bool) -> Result<(), AutostartError> {
+    use crate::platform::windows::to_wide_null;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
@@ -278,11 +285,12 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
         )
     };
     if status != ERROR_SUCCESS {
-        return Err(format!("无法打开启动项注册表键 (错误码 {status})"));
+        return Err(AutostartError::RegistryOpen(status));
     }
 
     let result = if enabled {
-        let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
+        let exe = std::env::current_exe()
+            .map_err(|e| AutostartError::ExePathUnavailable(e.to_string()))?;
         let cmd = format!("\"{}\" --minimized", exe.display());
         let wide_cmd = to_wide_null(&cmd);
         let byte_len = (wide_cmd.len() * std::mem::size_of::<u16>()) as u32;
@@ -297,11 +305,10 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
             )
         };
         if rc == ERROR_SUCCESS {
-            // Best-effort cleanup of legacy key name
             unsafe { RegDeleteValueW(hkey, legacy_name.as_ptr()) };
             Ok(())
         } else {
-            Err(format!("写入开机自启失败 (错误码 {rc})"))
+            Err(AutostartError::RegistryWrite(rc))
         }
     } else {
         let rc = unsafe { RegDeleteValueW(hkey, val_name.as_ptr()) };
@@ -311,7 +318,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
         if primary_ok && legacy_ok {
             Ok(())
         } else {
-            Err(format!("移除开机自启失败 (错误码 {rc})"))
+            Err(AutostartError::RegistryDelete(rc))
         }
     };
 
@@ -346,21 +353,22 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub fn set_autostart(enabled: bool) -> Result<(), String> {
-    let plist_path = macos_plist_path().ok_or_else(|| "无法确定 HOME 目录".to_string())?;
+pub fn set_autostart(enabled: bool) -> Result<(), AutostartError> {
+    let plist_path = macos_plist_path().ok_or(AutostartError::HomeDirUnavailable)?;
     if enabled {
-        let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))?;
+        let exe = std::env::current_exe()
+            .map_err(|e| AutostartError::ExePathUnavailable(e.to_string()))?;
         if let Some(parent) = plist_path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| format!("无法创建 LaunchAgents 目录: {e}"))?;
+                .map_err(|e| AutostartError::IoCreateDir(e.to_string()))?;
         }
         let xml = build_macos_launch_agent_plist(&exe);
-        std::fs::write(&plist_path, xml).map_err(|e| format!("写入 LaunchAgent 失败: {e}"))
+        std::fs::write(&plist_path, xml).map_err(|e| AutostartError::IoWrite(e.to_string()))
     } else {
         match std::fs::remove_file(&plist_path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("移除 LaunchAgent 失败: {e}")),
+            Err(e) => Err(AutostartError::IoRemove(e.to_string())),
         }
     }
 }
@@ -379,11 +387,11 @@ fn linux_autostart_path() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_autostart_exe() -> Result<std::path::PathBuf, String> {
+fn linux_autostart_exe() -> Result<std::path::PathBuf, AutostartError> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
         return Ok(std::path::PathBuf::from(appimage));
     }
-    std::env::current_exe().map_err(|e| format!("无法获取程序路径: {e}"))
+    std::env::current_exe().map_err(|e| AutostartError::ExePathUnavailable(e.to_string()))
 }
 
 #[cfg(target_os = "linux")]
@@ -401,21 +409,21 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub fn set_autostart(enabled: bool) -> Result<(), String> {
-    let path = linux_autostart_path().ok_or_else(|| "无法确定 XDG_CONFIG_HOME/HOME 目录".to_string())?;
+pub fn set_autostart(enabled: bool) -> Result<(), AutostartError> {
+    let path = linux_autostart_path().ok_or(AutostartError::HomeDirUnavailable)?;
     if enabled {
         let exe = linux_autostart_exe()?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| format!("无法创建 autostart 目录: {e}"))?;
+                .map_err(|e| AutostartError::IoCreateDir(e.to_string()))?;
         }
         let content = build_linux_desktop_entry(&exe);
-        std::fs::write(&path, content).map_err(|e| format!("写入 autostart .desktop 失败: {e}"))
+        std::fs::write(&path, content).map_err(|e| AutostartError::IoWrite(e.to_string()))
     } else {
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("移除 autostart .desktop 失败: {e}")),
+            Err(e) => Err(AutostartError::IoRemove(e.to_string())),
         }
     }
 }
@@ -426,11 +434,11 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub fn set_autostart(_enabled: bool) -> Result<(), String> {
-    Err("当前平台暂不支持开机自启".to_string())
+pub fn set_autostart(_enabled: bool) -> Result<(), AutostartError> {
+    Err(AutostartError::UnsupportedPlatform)
 }
 
-pub fn toggle_autostart() -> Result<bool, String> {
+pub fn toggle_autostart() -> Result<bool, AutostartError> {
     let next = !is_autostart_enabled();
     set_autostart(next)?;
     Ok(next)
@@ -457,7 +465,6 @@ mod tests {
             current
         ));
 
-        // Negative / stale / malformed values
         assert!(!command_matches_exe("", current));
         assert!(!command_matches_exe("   ", current));
         assert!(!command_matches_exe(
