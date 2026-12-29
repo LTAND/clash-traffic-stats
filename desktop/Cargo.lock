@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "clash-traffic-stats-desktop"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "crossbeam-channel",
  "gpui-kit",

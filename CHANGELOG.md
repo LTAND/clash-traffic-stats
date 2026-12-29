@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
+### Added / 新增
+- Native **macOS** (`arm64` Apple Silicon & `x64` Intel `.dmg`) and **Linux** (`x64` `.deb` & `portable.tar.gz`) desktop client support powered by `gpui-kit 1.1.0`. / 新增原生 **macOS**（Apple Silicon `arm64` 与 Intel `x64` 独立 `.dmg`）和 **Linux**（`x64` `.deb` 与通用 `portable.tar.gz`）桌面端支持。
+- Cross-platform integration: Unix `flock` + Domain Socket single-instance IPC (with macOS `SUN_LEN` path guard), macOS `LaunchAgent` & Linux XDG autostart, pure-Rust D-Bus `ksni` Linux system tray (zero GTK main-loop conflict), `.app` `Info.plist` / `.desktop` app display name resolution, and `reqwest` (`rustls`) update checking on Unix. / 完整跨平台系统集成：Unix `flock` + Domain Socket 单实例唤醒与优雅退出、macOS `LaunchAgent` 与 Linux XDG 开机静默自启、Linux 纯 Rust D-Bus `ksni` 托盘、`.app` / `.desktop` 应用名解析及 Unix 在线检查更新。
+- Zero-config `external-controller-unix` local Unix Socket collector fallback on macOS and Linux alongside loopback TCP (`127.0.0.1` / `localhost` / `::1`). / macOS 与 Linux 新增 `external-controller-unix` 本机 Unix Socket 自动探测采集支持。
+- Multi-platform GitHub Actions CI (`windows-latest`, `macos-latest`, `ubuntu-22.04`) and unified 6-package Release pipeline with consolidated `SHA256SUMS.txt`. / 升级三平台 GitHub Actions CI 门禁与统一 Release 自动打包发布流水线。
+
+### Fixed / 修复
+- Fixed closing the main window (`×`) exiting the entire process instead of staying resident in the system tray (`QuitMode::Explicit`), and added macOS Dock reopen (`on_reopen`) support. / 修复点击主窗口关闭按钮（`×`）直接退出程序而非驻留系统托盘的问题，并支持 macOS 点击 Dock 图标重新唤起窗口。
 
 ## [0.5.0] - 2026-12-27
 

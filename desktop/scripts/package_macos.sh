@@ -130,7 +130,7 @@ fi
 
 (
   cd "$ARTIFACT_DIR"
-  shasum -a 256 -- *.dmg > SHA256SUMS.txt
+  shasum -a 256 *.dmg > SHA256SUMS.txt
 )
 
 echo "=== Done: $DMG_PATH ($DMG_BYTES bytes) ==="

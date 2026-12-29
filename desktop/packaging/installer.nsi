@@ -3,7 +3,7 @@ Unicode true
 
 !define APP_NAME "Clash Traffic Stats"
 !define APP_EXE "ClashTrafficStats.exe"
-!define APP_VERSION "0.5.0"
+!define APP_VERSION "0.6.0"
 !define APP_PUBLISHER "Clash Traffic Stats"
 !define APP_ID "ClashTrafficStats"
 !define UNINSTALL_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
