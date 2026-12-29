@@ -1,7 +1,10 @@
 use std::path::Path;
 
+#[cfg(windows)]
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+#[cfg(windows)]
 const VALUE_NAME: &str = "ClashTrafficStats";
+#[cfg(windows)]
 const LEGACY_VALUE_NAME: &str = "ClashTrafficStatsDesktop";
 #[allow(dead_code)]
 const MACOS_AGENT_LABEL: &str = "io.github.ltand.clash-traffic-stats";
@@ -162,6 +165,7 @@ pub fn desktop_entry_matches_exe(content: &str, current_exe: &Path) -> bool {
 }
 
 /// Returns true only when the registry Run command line points to `current_exe`.
+#[allow(dead_code)]
 pub fn command_matches_exe(reg_value: &str, current_exe: &Path) -> bool {
     let trimmed = reg_value.trim();
     if trimmed.is_empty() {

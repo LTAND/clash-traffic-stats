@@ -338,10 +338,8 @@ impl SingleInstanceGuard {
                             }
                             break;
                         }
-                        "WAKE" => {
-                            if stop_clone.load(Ordering::Relaxed) {
-                                break;
-                            }
+                        "WAKE" if stop_clone.load(Ordering::Relaxed) => {
+                            break;
                         }
                         _ => {}
                     }
