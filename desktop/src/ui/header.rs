@@ -4,7 +4,9 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, TitleBar, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Icon, IconName, Sizable, TitleBar, WindowExt, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -16,7 +18,7 @@ use super::TrafficDashboardView;
 const LOGO_SVG: &[u8] = include_bytes!("../../assets/logo.svg");
 
 impl TrafficDashboardView {
-    fn collector_badge_and_banner(&self) -> (Tag, Option<(bool, String)>) {
+    pub(super) fn collector_badge_and_banner(&self) -> (Tag, Option<(bool, String)>) {
         let t = self.lang.texts();
         match self.status.phase {
             CollectorPhase::Connected => (
@@ -116,12 +118,12 @@ impl TrafficDashboardView {
     pub(super) fn render_title_bar(
         &self,
         is_dark: bool,
+        status_tag: Tag,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = self.lang.texts();
         let bar_bg = cx.theme().table;
         let fg = cx.theme().foreground;
-        let (status_tag, _) = self.collector_badge_and_banner();
 
         TitleBar::new().bg(bar_bg).child(
             h_flex()
@@ -183,12 +185,7 @@ impl TrafficDashboardView {
                         .child(
                             Switch::new("autostart-switch")
                                 .small()
-                                .checked(
-                                    self.session
-                                        .lock()
-                                        .map(|s| s.autostart_enabled)
-                                        .unwrap_or(self.autostart_enabled),
-                                )
+                                .checked(self.autostart_enabled)
                                 .label(t.autostart_label)
                                 .tooltip(t.autostart_tooltip)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -203,7 +200,7 @@ impl TrafficDashboardView {
                                 .tooltip(t.refresh_tooltip)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let msg = this.lang.texts().refresh_toast;
-                                    this.trigger_async_reload(true, cx);
+                                    this.request_manual_refresh(cx);
                                     window.push_notification(Notification::success(msg), cx);
                                     cx.notify();
                                 })),
@@ -230,15 +227,18 @@ impl TrafficDashboardView {
         )
     }
 
-    pub(super) fn render_range_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_range_bar(
+        &self,
+        collector_banner: Option<(bool, String)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = self.lang.texts();
         let theme = cx.theme();
         let card_bg = theme.table;
         let border = theme.border;
         let muted_fg = theme.muted_foreground;
 
-        let (_, banner) = self.collector_badge_and_banner();
-        let banner = banner.or_else(|| self.db_read_error.clone().map(|m| (true, m)));
+        let banner = collector_banner.or_else(|| self.db_read_error.clone().map(|m| (true, m)));
 
         let selected_idx = TimeRange::ALL
             .iter()

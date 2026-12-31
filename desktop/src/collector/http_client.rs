@@ -1,13 +1,18 @@
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::config::ClashApiConfig;
-use super::tracker::ConnectionsPayload;
+
+use super::tracker::TrafficTracker;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(3);
+const READER_CAPACITY: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
+const RETAINED_BODY_CAP: usize = 4 * 1024 * 1024;
+const SHRINK_TARGET_CAP: usize = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchError {
@@ -67,20 +72,52 @@ enum ControllerTarget {
     Unix(PathBuf),
 }
 
+/// Persistent HTTP/1.1 keep-alive client with reusable request, header-line, and body byte buffers.
 pub struct HttpKeepAliveClient {
     conn: Option<(ControllerTarget, BufReader<ControllerStream>)>,
+    cached_req_key: Option<(String, String)>,
+    req_buf: Vec<u8>,
+    line_buf: Vec<u8>,
+    body_buf: Vec<u8>,
+}
+
+impl Default for HttpKeepAliveClient {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl HttpKeepAliveClient {
     pub fn new() -> Self {
-        Self { conn: None }
+        Self {
+            conn: None,
+            cached_req_key: None,
+            req_buf: Vec::with_capacity(256),
+            line_buf: Vec::with_capacity(256),
+            body_buf: Vec::with_capacity(64 * 1024),
+        }
     }
 
     pub fn close(&mut self) {
         self.conn = None;
     }
 
+    fn configure_tcp(stream: TcpStream) -> BufReader<ControllerStream> {
+        let _ = stream.set_read_timeout(Some(HTTP_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
+        let _ = stream.set_nodelay(true);
+        BufReader::with_capacity(READER_CAPACITY, ControllerStream::Tcp(stream))
+    }
+
     fn connect_tcp(host: &str, port: u16) -> Result<BufReader<ControllerStream>, FetchError> {
+        // Fast-path IP literals (127.0.0.1 / ::1) without invoking OS DNS resolver getaddrinfo.
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            let addr = SocketAddr::new(ip, port);
+            return TcpStream::connect_timeout(&addr, HTTP_TIMEOUT)
+                .map(Self::configure_tcp)
+                .map_err(|e| FetchError::ConnectFailed(e.to_string()));
+        }
+
         let addrs: Vec<SocketAddr> = (host, port)
             .to_socket_addrs()
             .map_err(|e| FetchError::AddressResolve(e.to_string()))?
@@ -88,12 +125,7 @@ impl HttpKeepAliveClient {
         let mut last_err = None;
         for addr in addrs {
             match TcpStream::connect_timeout(&addr, HTTP_TIMEOUT) {
-                Ok(stream) => {
-                    let _ = stream.set_read_timeout(Some(HTTP_TIMEOUT));
-                    let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
-                    let _ = stream.set_nodelay(true);
-                    return Ok(BufReader::new(ControllerStream::Tcp(stream)));
-                }
+                Ok(stream) => return Ok(Self::configure_tcp(stream)),
                 Err(e) => last_err = Some(e),
             }
         }
@@ -114,59 +146,99 @@ impl HttpKeepAliveClient {
         })?;
         let _ = stream.set_read_timeout(Some(HTTP_TIMEOUT));
         let _ = stream.set_write_timeout(Some(HTTP_TIMEOUT));
-        Ok(BufReader::new(ControllerStream::Unix(stream)))
+        Ok(BufReader::with_capacity(
+            READER_CAPACITY,
+            ControllerStream::Unix(stream),
+        ))
     }
 
-    pub fn fetch_connections(
+    fn ensure_request_bytes(&mut self, cfg: &ClashApiConfig) {
+        let host_hdr = cfg.host_header();
+        let up_to_date = matches!(
+            self.cached_req_key.as_ref(),
+            Some((h, s)) if h == &host_hdr && s == &cfg.secret
+        );
+        if up_to_date {
+            return;
+        }
+        self.req_buf.clear();
+        self.req_buf.extend_from_slice(b"GET /connections HTTP/1.1\r\nHost: ");
+        self.req_buf.extend_from_slice(host_hdr.as_bytes());
+        self.req_buf.extend_from_slice(b"\r\nConnection: keep-alive\r\n");
+        if !cfg.secret.is_empty() {
+            self.req_buf.extend_from_slice(b"Authorization: Bearer ");
+            self.req_buf.extend_from_slice(cfg.secret.as_bytes());
+            self.req_buf.extend_from_slice(b"\r\n");
+        }
+        self.req_buf.extend_from_slice(b"\r\n");
+        self.cached_req_key = Some((host_hdr, cfg.secret.clone()));
+    }
+
+    fn matches_target(&self, cfg: &ClashApiConfig) -> bool {
+        let Some((cur, _)) = self.conn.as_ref() else {
+            return false;
+        };
+        #[cfg(unix)]
+        if let Some(sock) = &cfg.unix_socket {
+            return matches!(cur, ControllerTarget::Unix(p) if p == sock);
+        }
+        matches!(cur, ControllerTarget::Tcp(h, p) if h == &cfg.host && *p == cfg.port)
+    }
+
+    /// Fetches `/connections` into the client's reusable byte buffer without per-poll body allocation.
+    pub fn fetch_connections_bytes(
         &mut self,
         cfg: &ClashApiConfig,
-    ) -> Result<ConnectionsPayload, FetchError> {
+    ) -> Result<&[u8], FetchError> {
         if !cfg.allowed_loopback {
             self.close();
             return Err(FetchError::SecurityBlocked(cfg.display_addr()));
         }
 
-        #[cfg(unix)]
-        let target = if let Some(sock) = &cfg.unix_socket {
-            ControllerTarget::Unix(sock.clone())
-        } else {
-            ControllerTarget::Tcp(cfg.host.clone(), cfg.port)
-        };
-        #[cfg(not(unix))]
-        let target = ControllerTarget::Tcp(cfg.host.clone(), cfg.port);
-
-        let need_new = !matches!(self.conn.as_ref(), Some((cur, _)) if cur == &target);
-        if need_new {
-            let reader = match &target {
-                ControllerTarget::Tcp(host, port) => Self::connect_tcp(host, *port)?,
-                #[cfg(unix)]
-                ControllerTarget::Unix(path) => Self::connect_unix(path)?,
+        if !self.matches_target(cfg) {
+            #[cfg(unix)]
+            let (target, reader) = if let Some(sock) = &cfg.unix_socket {
+                (ControllerTarget::Unix(sock.clone()), Self::connect_unix(sock)?)
+            } else {
+                (
+                    ControllerTarget::Tcp(cfg.host.clone(), cfg.port),
+                    Self::connect_tcp(&cfg.host, cfg.port)?,
+                )
             };
+            #[cfg(not(unix))]
+            let (target, reader) = (
+                ControllerTarget::Tcp(cfg.host.clone(), cfg.port),
+                Self::connect_tcp(&cfg.host, cfg.port)?,
+            );
             self.conn = Some((target, reader));
         }
 
-        let mut req = format!(
-            "GET /connections HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n",
-            cfg.host_header()
-        );
-        if !cfg.secret.is_empty() {
-            req.push_str(&format!("Authorization: Bearer {}\r\n", cfg.secret));
-        }
-        req.push_str("\r\n");
+        self.ensure_request_bytes(cfg);
 
-        let reader = &mut self.conn.as_mut().unwrap().1;
-        if let Err(e) = reader
-            .get_mut()
-            .write_all(req.as_bytes())
-            .and_then(|_| reader.get_mut().flush())
         {
-            self.close();
-            return Err(FetchError::RequestWrite(e.to_string()));
+            let reader = &mut self.conn.as_mut().expect("connected").1;
+            if let Err(e) = reader
+                .get_mut()
+                .write_all(&self.req_buf)
+                .and_then(|_| reader.get_mut().flush())
+            {
+                self.close();
+                return Err(FetchError::RequestWrite(e.to_string()));
+            }
         }
 
-        let result = read_http_response(reader);
-        match result {
-            Ok((status, body, keep_alive)) => {
+        if self.body_buf.capacity() > RETAINED_BODY_CAP {
+            self.body_buf.clear();
+            self.body_buf.shrink_to(SHRINK_TARGET_CAP);
+        }
+
+        let read_res = {
+            let reader = &mut self.conn.as_mut().expect("connected").1;
+            read_http_response_into(reader, &mut self.line_buf, &mut self.body_buf)
+        };
+
+        match read_res {
+            Ok((status, keep_alive)) => {
                 if !keep_alive {
                     self.close();
                 }
@@ -176,8 +248,7 @@ impl HttpKeepAliveClient {
                 if status != 200 {
                     return Err(FetchError::HttpStatus(status));
                 }
-                serde_json::from_slice::<ConnectionsPayload>(&body)
-                    .map_err(|e| FetchError::JsonParse(e.to_string()))
+                Ok(&self.body_buf)
             }
             Err(e) => {
                 self.close();
@@ -185,120 +256,162 @@ impl HttpKeepAliveClient {
             }
         }
     }
+
+    /// End-to-end zero-copy poll + borrowed JSON snapshot ingestion into `TrafficTracker`.
+    pub fn fetch_and_track(
+        &mut self,
+        cfg: &ClashApiConfig,
+        tracker: &mut TrafficTracker,
+        day: &str,
+    ) -> Result<usize, FetchError> {
+        let body = self.fetch_connections_bytes(cfg)?;
+        tracker
+            .process_snapshot_bytes(body, day)
+            .map_err(FetchError::JsonParse)
+    }
 }
 
-pub(crate) fn read_http_response<R: BufRead>(
+#[inline]
+fn strip_crlf(line: &[u8]) -> &[u8] {
+    let without_lf = line.strip_suffix(b"\n").unwrap_or(line);
+    without_lf.strip_suffix(b"\r").unwrap_or(without_lf)
+}
+
+#[inline]
+fn contains_ascii_case_insensitive(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    haystack
+        .windows(needle_lower.len())
+        .any(|w| w.eq_ignore_ascii_case(needle_lower))
+}
+
+fn parse_ascii_usize(bytes: &[u8]) -> Option<usize> {
+    let s = std::str::from_utf8(bytes.trim_ascii()).ok()?;
+    s.parse::<usize>().ok()
+}
+
+fn parse_ascii_hex_usize(bytes: &[u8]) -> Option<usize> {
+    let s = std::str::from_utf8(bytes.trim_ascii()).ok()?;
+    usize::from_str_radix(s, 16).ok()
+}
+
+pub(crate) fn read_http_response_into<R: BufRead>(
     reader: &mut R,
-) -> Result<(u16, Vec<u8>, bool), FetchError> {
-    let mut status_line = String::new();
+    line_buf: &mut Vec<u8>,
+    body_buf: &mut Vec<u8>,
+) -> Result<(u16, bool), FetchError> {
+    line_buf.clear();
     let n = reader
-        .read_line(&mut status_line)
+        .read_until(b'\n', line_buf)
         .map_err(|e| FetchError::ResponseRead(e.to_string()))?;
     if n == 0 {
         return Err(FetchError::ConnectionClosed);
     }
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .ok_or(FetchError::InvalidHttp("missing status code"))?
-        .parse()
-        .map_err(|_| FetchError::InvalidHttp("invalid status code"))?;
+
+    let status_raw = strip_crlf(line_buf).trim_ascii();
+    let mut parts = status_raw.split(|b| b.is_ascii_whitespace()).filter(|p| !p.is_empty());
+    let proto = parts
+        .next()
+        .ok_or(FetchError::InvalidHttp("missing HTTP version"))?;
+    let status_tok = parts
+        .next()
+        .ok_or(FetchError::InvalidHttp("missing status code"))?;
+    let status: u16 = std::str::from_utf8(status_tok)
+        .ok()
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or(FetchError::InvalidHttp("invalid status code"))?;
 
     let mut content_length: Option<usize> = None;
     let mut chunked = false;
-    let mut keep_alive = !status_line.starts_with("HTTP/1.0");
+    let mut keep_alive = !proto.starts_with(b"HTTP/1.0");
 
     loop {
-        let mut line = String::new();
+        line_buf.clear();
         let bytes = reader
-            .read_line(&mut line)
+            .read_until(b'\n', line_buf)
             .map_err(|e| FetchError::ResponseRead(e.to_string()))?;
         if bytes == 0 {
             return Err(FetchError::InvalidHttp("truncated headers"));
         }
-        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        let trimmed = strip_crlf(line_buf);
         if trimmed.is_empty() {
             break;
         }
-        if let Some((name, val)) = trimmed.split_once(':') {
-            let name_low = name.trim().to_ascii_lowercase();
-            let val_trim = val.trim();
-            match name_low.as_str() {
-                "content-length" => {
-                    content_length = val_trim.parse::<usize>().ok();
+        if let Some(colon_pos) = trimmed.iter().position(|&b| b == b':') {
+            let name = trimmed[..colon_pos].trim_ascii();
+            let val = trimmed[colon_pos + 1..].trim_ascii();
+            if name.eq_ignore_ascii_case(b"content-length") {
+                content_length = parse_ascii_usize(val);
+            } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+                chunked |= contains_ascii_case_insensitive(val, b"chunked");
+            } else if name.eq_ignore_ascii_case(b"connection") {
+                if contains_ascii_case_insensitive(val, b"close") {
+                    keep_alive = false;
+                } else if contains_ascii_case_insensitive(val, b"keep-alive") {
+                    keep_alive = true;
                 }
-                "transfer-encoding" => {
-                    if val_trim.to_ascii_lowercase().contains("chunked") {
-                        chunked = true;
-                    }
-                }
-                "connection" => {
-                    let v = val_trim.to_ascii_lowercase();
-                    if v.contains("close") {
-                        keep_alive = false;
-                    } else if v.contains("keep-alive") {
-                        keep_alive = true;
-                    }
-                }
-                _ => {}
             }
         }
     }
 
-    let body = if chunked {
-        read_chunked_body(reader)?
+    body_buf.clear();
+    if chunked {
+        read_chunked_body_into(reader, line_buf, body_buf)?;
     } else if let Some(len) = content_length {
-        if len > 64 * 1024 * 1024 {
+        if len > MAX_BODY_BYTES {
             return Err(FetchError::ResponseTooLarge);
         }
-        let mut buf = vec![0u8; len];
+        body_buf.resize(len, 0);
         reader
-            .read_exact(&mut buf)
+            .read_exact(body_buf)
             .map_err(|e| FetchError::ResponseRead(e.to_string()))?;
-        buf
     } else {
         keep_alive = false;
-        let mut buf = Vec::new();
         reader
-            .read_to_end(&mut buf)
+            .read_to_end(body_buf)
             .map_err(|e| FetchError::ResponseRead(e.to_string()))?;
-        buf
-    };
+        if body_buf.len() > MAX_BODY_BYTES {
+            body_buf.clear();
+            return Err(FetchError::ResponseTooLarge);
+        }
+    }
 
-    Ok((status, body, keep_alive))
+    Ok((status, keep_alive))
 }
 
-fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, FetchError> {
-    let mut out = Vec::new();
+fn read_chunked_body_into<R: BufRead>(
+    reader: &mut R,
+    line_buf: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Result<(), FetchError> {
     loop {
-        let mut size_line = String::new();
+        line_buf.clear();
         let n = reader
-            .read_line(&mut size_line)
+            .read_until(b'\n', line_buf)
             .map_err(|e| FetchError::ResponseRead(e.to_string()))?;
         if n == 0 {
             return Err(FetchError::InvalidHttp("truncated chunk"));
         }
-        let size_hex = size_line
-            .trim()
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let chunk_len = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| FetchError::InvalidHttp("invalid chunk size"))?;
+        let raw = strip_crlf(line_buf).trim_ascii();
+        let hex_part = raw.split(|&b| b == b';').next().unwrap_or(raw).trim_ascii();
+        let chunk_len = parse_ascii_hex_usize(hex_part)
+            .ok_or(FetchError::InvalidHttp("invalid chunk size"))?;
         if chunk_len == 0 {
             loop {
-                let mut tail = String::new();
+                line_buf.clear();
                 let r = reader
-                    .read_line(&mut tail)
+                    .read_until(b'\n', line_buf)
                     .map_err(|e| FetchError::ResponseRead(e.to_string()))?;
-                if r == 0 || tail.trim_end_matches(&['\r', '\n'][..]).is_empty() {
+                if r == 0 || strip_crlf(line_buf).is_empty() {
                     break;
                 }
             }
             break;
         }
-        if out.len().saturating_add(chunk_len) > 64 * 1024 * 1024 {
+        if out.len().saturating_add(chunk_len) > MAX_BODY_BYTES {
+            out.clear();
             return Err(FetchError::ResponseTooLarge);
         }
         let start = out.len();
@@ -309,7 +422,17 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>, FetchError> 
         let mut crlf = [0u8; 2];
         let _ = reader.read_exact(&mut crlf);
     }
-    Ok(out)
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn read_http_response<R: BufRead>(
+    reader: &mut R,
+) -> Result<(u16, Vec<u8>, bool), FetchError> {
+    let mut line_buf = Vec::new();
+    let mut body_buf = Vec::new();
+    let (status, keep_alive) = read_http_response_into(reader, &mut line_buf, &mut body_buf)?;
+    Ok((status, body_buf, keep_alive))
 }
 
 #[cfg(test)]
@@ -338,6 +461,7 @@ mod tests {
     #[test]
     fn blocks_non_loopback_before_connecting() {
         let mut client = HttpKeepAliveClient::new();
+        let mut tracker = TrafficTracker::new(Vec::<String>::new());
         let cfg = ClashApiConfig {
             host: "192.168.1.99".to_string(),
             port: 9097,
@@ -347,7 +471,7 @@ mod tests {
             unix_socket: None,
         };
         assert!(matches!(
-            client.fetch_connections(&cfg),
+            client.fetch_and_track(&cfg, &mut tracker, "2026-12-30"),
             Err(FetchError::SecurityBlocked(_))
         ));
     }
@@ -377,12 +501,13 @@ mod tests {
             unix_socket: None,
         };
         let mut client = HttpKeepAliveClient::new();
+        let mut tracker = TrafficTracker::new(Vec::<String>::new());
         assert!(matches!(
-            client.fetch_connections(&cfg),
+            client.fetch_and_track(&cfg, &mut tracker, "2026-12-30"),
             Err(FetchError::Unauthorized(401))
         ));
         assert!(matches!(
-            client.fetch_connections(&cfg),
+            client.fetch_and_track(&cfg, &mut tracker, "2026-12-30"),
             Err(FetchError::JsonParse(_))
         ));
         t.join().unwrap();

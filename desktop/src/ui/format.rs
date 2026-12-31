@@ -1,6 +1,10 @@
 use std::net::IpAddr;
 
+#[inline]
 pub fn format_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 B".to_string();
+    }
     if bytes < 1024 {
         return format!("{bytes} B");
     }
@@ -11,14 +15,14 @@ pub fn format_bytes(bytes: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    let formatted = if v >= 100.0 {
-        format!("{v:.0}")
+    let unit = UNITS[i];
+    if v >= 100.0 {
+        format!("{v:.0} {unit}")
     } else if v >= 10.0 {
-        format!("{v:.1}")
+        format!("{v:.1} {unit}")
     } else {
-        format!("{v:.2}")
-    };
-    format!("{formatted} {}", UNITS[i])
+        format!("{v:.2} {unit}")
+    }
 }
 
 pub fn clash_app_direct_rule(app: &str) -> Option<String> {
@@ -34,14 +38,22 @@ pub fn clash_app_direct_rule(app: &str) -> Option<String> {
 
 pub fn clash_host_rule(host: &str, action: &str) -> Option<String> {
     let trimmed = host.trim();
-    if trimmed.is_empty() || trimmed == "(unknown)" {
+    if trimmed.is_empty() || trimmed == "(unknown)" || trimmed.contains([',', '\r', '\n']) {
         return None;
     }
-    let act = action.trim().to_ascii_uppercase();
-    if !matches!(act.as_str(), "DIRECT" | "REJECT") {
+    let act_trimmed = action.trim();
+    let act = if act_trimmed.eq_ignore_ascii_case("DIRECT") {
+        "DIRECT"
+    } else if act_trimmed.eq_ignore_ascii_case("REJECT") {
+        "REJECT"
+    } else {
         return None;
-    }
-    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+    };
+
+    let looks_like_ip = trimmed
+        .bytes()
+        .all(|b| b.is_ascii_hexdigit() || b == b'.' || b == b':');
+    if looks_like_ip && let Ok(ip) = trimmed.parse::<IpAddr>() {
         return Some(match ip {
             IpAddr::V4(_) => format!("IP-CIDR,{ip}/32,{act},no-resolve"),
             IpAddr::V6(_) => format!("IP-CIDR6,{ip}/128,{act},no-resolve"),

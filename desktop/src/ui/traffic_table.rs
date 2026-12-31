@@ -10,13 +10,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::db::TrafficBytes;
 use crate::i18n::Lang;
 
-use super::format::{clash_app_direct_rule, clash_host_rule, format_bytes};
 use super::table_model::{
-    compute_column_widths, expand_all_state, FlatRow, SortKey, TableView, TrafficFilter,
-    MAIN_ROW_HEIGHT, SUB_ROW_HEIGHT,
+    compute_column_widths, FlatRow, PreparedHostRules, PreparedMetrics, SortKey, TableView,
+    TrafficFilter, MAIN_ROW_HEIGHT, SUB_ROW_HEIGHT,
 };
 use super::TrafficDashboardView;
 
@@ -24,9 +22,8 @@ fn render_traffic_cell(
     width: f32,
     color: Hsla,
     muted_fg: Hsla,
-    total: u64,
-    down: u64,
-    up: u64,
+    total_text: SharedString,
+    sub_text: SharedString,
 ) -> impl IntoElement {
     v_flex()
         .w(px(width))
@@ -41,14 +38,14 @@ fn render_traffic_cell(
                 .line_height(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color)
-                .child(format_bytes(total)),
+                .child(total_text),
         )
         .child(
             div()
                 .text_size(px(10.5))
                 .line_height(px(13.))
                 .text_color(muted_fg)
-                .child(format!("↓{} ↑{}", format_bytes(down), format_bytes(up))),
+                .child(sub_text),
         )
 }
 
@@ -59,14 +56,14 @@ enum RuleButtonKind {
 }
 
 fn render_copy_rule_button(
-    id: String,
+    id: SharedString,
     kind: RuleButtonKind,
-    rule: String,
+    rule: SharedString,
     lang: Lang,
     compact: bool,
 ) -> Button {
     let t = lang.texts();
-    let btn = Button::new(SharedString::from(id));
+    let btn = Button::new(id);
     let (btn, label, tooltip, icon) = match kind {
         RuleButtonKind::Direct => (
             btn.outline(),
@@ -87,15 +84,15 @@ fn render_copy_rule_button(
         .tooltip(tooltip)
         .on_click(move |_, window, cx| {
             cx.stop_propagation();
-            cx.write_to_clipboard(ClipboardItem::new_string(rule.clone()));
-            window.push_notification(Notification::success(lang.format_copied(&rule)), cx);
+            let text = rule.to_string();
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            window.push_notification(Notification::success(lang.format_copied(&text)), cx);
         })
 }
 
 fn render_host_rule_buttons(
     width: f32,
-    row_ix: usize,
-    host: &str,
+    rules: &PreparedHostRules,
     compact: bool,
     lang: Lang,
 ) -> impl IntoElement {
@@ -106,18 +103,18 @@ fn render_host_rule_buttons(
         .items_center()
         .justify_end()
         .gap_1p5()
-        .when_some(clash_host_rule(host, "DIRECT"), |b, rule| {
+        .when_some(rules.direct_rule.clone(), |b, rule| {
             b.child(render_copy_rule_button(
-                format!("cd-d-{row_ix}"),
+                rules.direct_btn_id.clone(),
                 RuleButtonKind::Direct,
                 rule,
                 lang,
                 compact,
             ))
         })
-        .when_some(clash_host_rule(host, "REJECT"), |b, rule| {
+        .when_some(rules.reject_rule.clone(), |b, rule| {
             b.child(render_copy_rule_button(
-                format!("cd-r-{row_ix}"),
+                rules.reject_btn_id.clone(),
                 RuleButtonKind::Reject,
                 rule,
                 lang,
@@ -127,20 +124,15 @@ fn render_host_rule_buttons(
 }
 
 fn render_ratio_bar(
-    lang: Lang,
     proxy_color: Hsla,
     direct_color: Hsla,
     track_bg: Hsla,
     muted_fg: Hsla,
-    tb: &TrafficBytes,
+    metrics: &PreparedMetrics,
 ) -> impl IntoElement {
-    let total = tb.total();
-    let proxy_pct = if total == 0 {
-        0.0
-    } else {
-        (tb.proxy_total() as f32 / total as f32).clamp(0.0, 1.0)
-    };
-    let direct_pct = if total == 0 { 0.0 } else { 1.0 - proxy_pct };
+    let has_traffic = metrics.has_traffic;
+    let proxy_pct = metrics.proxy_pct;
+    let direct_pct = metrics.direct_pct;
 
     v_flex()
         .w_full()
@@ -154,7 +146,7 @@ fn render_ratio_bar(
                 .rounded_full()
                 .overflow_hidden()
                 .bg(track_bg)
-                .when(total > 0 && proxy_pct > 0.0, |this| {
+                .when(has_traffic && proxy_pct > 0.0, |this| {
                     this.child(
                         div()
                             .flex_basis(relative(proxy_pct))
@@ -162,7 +154,7 @@ fn render_ratio_bar(
                             .bg(proxy_color),
                     )
                 })
-                .when(total > 0 && direct_pct > 0.0, |this| {
+                .when(has_traffic && direct_pct > 0.0, |this| {
                     this.child(
                         div()
                             .flex_basis(relative(direct_pct))
@@ -175,11 +167,7 @@ fn render_ratio_bar(
             div()
                 .text_size(px(10.))
                 .text_color(muted_fg)
-                .child(lang.format_ratio_proxy(if total == 0 {
-                    0.0
-                } else {
-                    proxy_pct * 100.0
-                })),
+                .child(metrics.ratio_label.clone()),
         )
 }
 
@@ -266,7 +254,13 @@ impl TrafficDashboardView {
                     .h_full()
                     .px_2()
                     .overflow_hidden()
-                    .child(self.render_sort_header("sort-name", name_label, SortKey::Name, false, cx)),
+                    .child(self.render_sort_header(
+                        "sort-name",
+                        name_label,
+                        SortKey::Name,
+                        false,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -350,16 +344,20 @@ impl TrafficDashboardView {
 
         let el = match row {
             FlatRow::App {
-                rank,
+                rank_text,
                 app,
                 label,
-                traffic,
+                show_raw,
                 domain_count,
+                domain_badge,
                 expanded,
+                metrics,
+                direct_rule,
+                copy_btn_id,
             } => {
                 let has_domains = *domain_count > 0;
                 let app_click = app.clone();
-                let show_raw = label != app;
+                let show_raw_name = *show_raw;
 
                 h_flex()
                     .id(("tr-app", row_ix))
@@ -374,9 +372,10 @@ impl TrafficDashboardView {
                     .border_b_1()
                     .border_color(border)
                     .when(has_domains, |this| {
-                        this.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_expand(&app_click, cx);
-                        }))
+                        this.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_expand(app_click.as_ref(), cx);
+                            }))
                     })
                     .child(
                         div()
@@ -385,7 +384,7 @@ impl TrafficDashboardView {
                             .px_2()
                             .text_xs()
                             .text_color(muted_fg)
-                            .child(rank.to_string()),
+                            .child(rank_text.clone()),
                     )
                     .child(
                         h_flex()
@@ -439,16 +438,16 @@ impl TrafficDashboardView {
                                                     .text_ellipsis()
                                                     .child(label.clone()),
                                             )
-                                            .when(has_domains, |this| {
+                                            .when_some(domain_badge.clone(), |this, badge| {
                                                 this.child(
                                                     Tag::secondary()
                                                         .rounded_full()
                                                         .xsmall()
-                                                        .child(lang.format_domain_count(*domain_count)),
+                                                        .child(badge),
                                                 )
                                             }),
                                     )
-                                    .when(show_raw, |this| {
+                                    .when(show_raw_name, |this| {
                                         this.child(
                                             div()
                                                 .w_full()
@@ -467,17 +466,15 @@ impl TrafficDashboardView {
                         col_widths[2],
                         proxy_color,
                         muted_fg,
-                        traffic.proxy_total(),
-                        traffic.proxy_down,
-                        traffic.proxy_up,
+                        metrics.proxy_total.clone(),
+                        metrics.proxy_sub.clone(),
                     ))
                     .child(render_traffic_cell(
                         col_widths[3],
                         direct_color,
                         muted_fg,
-                        traffic.direct_total(),
-                        traffic.direct_down,
-                        traffic.direct_up,
+                        metrics.direct_total.clone(),
+                        metrics.direct_sub.clone(),
                     ))
                     .child(
                         div()
@@ -489,7 +486,7 @@ impl TrafficDashboardView {
                             .justify_end()
                             .text_sm()
                             .text_color(fg)
-                            .child(format_bytes(traffic.total())),
+                            .child(metrics.total.clone()),
                     )
                     .child(
                         div()
@@ -500,12 +497,11 @@ impl TrafficDashboardView {
                             .items_center()
                             .justify_end()
                             .child(render_ratio_bar(
-                                lang,
                                 proxy_color,
                                 direct_color,
                                 track_bg,
                                 muted_fg,
-                                traffic,
+                                metrics,
                             )),
                     )
                     .child(
@@ -515,9 +511,10 @@ impl TrafficDashboardView {
                             .px_2()
                             .items_center()
                             .justify_end()
-                            .when_some(clash_app_direct_rule(app), |this, rule| {
+                            .when_some(direct_rule.clone(), |this, rule| {
+                                let btn_id = copy_btn_id.clone();
                                 this.child(
-                                    Button::new(SharedString::from(format!("copy-app-{row_ix}")))
+                                    Button::new(btn_id)
                                         .outline()
                                         .small()
                                         .icon(IconName::Copy)
@@ -525,11 +522,12 @@ impl TrafficDashboardView {
                                         .tooltip(t.tooltip_copy_app_direct)
                                         .on_click(move |_, window, cx| {
                                             cx.stop_propagation();
+                                            let text = rule.to_string();
                                             cx.write_to_clipboard(ClipboardItem::new_string(
-                                                rule.clone(),
+                                                text.clone(),
                                             ));
                                             window.push_notification(
-                                                Notification::success(lang.format_copied(&rule)),
+                                                Notification::success(lang.format_copied(&text)),
                                                 cx,
                                             );
                                         }),
@@ -540,8 +538,11 @@ impl TrafficDashboardView {
             }
             FlatRow::AppDomain {
                 host,
-                traffic,
                 is_last,
+                proxy_total,
+                direct_total,
+                total,
+                rules,
             } => {
                 let last = *is_last;
                 h_flex()
@@ -615,7 +616,7 @@ impl TrafficDashboardView {
                             .justify_end()
                             .text_size(px(12.5))
                             .text_color(proxy_color)
-                            .child(format_bytes(traffic.proxy_total())),
+                            .child(proxy_total.clone()),
                     )
                     .child(
                         div()
@@ -627,7 +628,7 @@ impl TrafficDashboardView {
                             .justify_end()
                             .text_size(px(12.5))
                             .text_color(direct_color)
-                            .child(format_bytes(traffic.direct_total())),
+                            .child(direct_total.clone()),
                     )
                     .child(
                         div()
@@ -639,23 +640,18 @@ impl TrafficDashboardView {
                             .justify_end()
                             .text_size(px(12.5))
                             .text_color(fg)
-                            .child(format_bytes(traffic.total())),
+                            .child(total.clone()),
                     )
                     .child(div().w(px(col_widths[5])).flex_shrink_0().px_2())
-                    .child(render_host_rule_buttons(
-                        col_widths[6],
-                        row_ix,
-                        host,
-                        true,
-                        lang,
-                    ))
+                    .child(render_host_rule_buttons(col_widths[6], rules, true, lang))
                     .into_any_element()
             }
             FlatRow::Domain {
-                rank,
+                rank_text,
                 host,
                 apps_label,
-                traffic,
+                metrics,
+                rules,
             } => h_flex()
                 .id(("tr-dom", row_ix))
                 .w_full()
@@ -675,7 +671,7 @@ impl TrafficDashboardView {
                         .px_2()
                         .text_xs()
                         .text_color(muted_fg)
-                        .child(rank.to_string()),
+                        .child(rank_text.clone()),
                 )
                 .child(
                     v_flex()
@@ -714,17 +710,15 @@ impl TrafficDashboardView {
                     col_widths[2],
                     proxy_color,
                     muted_fg,
-                    traffic.proxy_total(),
-                    traffic.proxy_down,
-                    traffic.proxy_up,
+                    metrics.proxy_total.clone(),
+                    metrics.proxy_sub.clone(),
                 ))
                 .child(render_traffic_cell(
                     col_widths[3],
                     direct_color,
                     muted_fg,
-                    traffic.direct_total(),
-                    traffic.direct_down,
-                    traffic.direct_up,
+                    metrics.direct_total.clone(),
+                    metrics.direct_sub.clone(),
                 ))
                 .child(
                     div()
@@ -736,7 +730,7 @@ impl TrafficDashboardView {
                         .justify_end()
                         .text_sm()
                         .text_color(fg)
-                        .child(format_bytes(traffic.total())),
+                        .child(metrics.total.clone()),
                 )
                 .child(
                     div()
@@ -747,21 +741,14 @@ impl TrafficDashboardView {
                         .items_center()
                         .justify_end()
                         .child(render_ratio_bar(
-                            lang,
                             proxy_color,
                             direct_color,
                             track_bg,
                             muted_fg,
-                            traffic,
+                            metrics,
                         )),
                 )
-                .child(render_host_rule_buttons(
-                    col_widths[6],
-                    row_ix,
-                    host,
-                    false,
-                    lang,
-                ))
+                .child(render_host_rule_buttons(col_widths[6], rules, false, lang))
                 .into_any_element(),
         };
 
@@ -779,7 +766,8 @@ impl TrafficDashboardView {
         let border = theme.border;
         let muted_fg = theme.muted_foreground;
         let col_widths = compute_column_widths(avail_w);
-        let (expandable_count, all_expanded) = expand_all_state(&self.flat_rows);
+        let expandable_count = self.expandable_count;
+        let all_expanded = self.all_expanded;
 
         let view_idx = match self.view {
             TableView::App => 0,

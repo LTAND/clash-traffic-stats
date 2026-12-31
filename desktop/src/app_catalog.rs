@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use crate::i18n::Lang;
 
@@ -175,6 +176,25 @@ const APP_LABELS: &[(&str, &str, &str)] = &[
     ("system / unknown", "系统 / 未知进程", "System / Unknown"),
 ];
 
+type LabelPair = (&'static str, &'static str);
+
+fn catalog_index() -> &'static HashMap<&'static str, LabelPair> {
+    static CATALOG_INDEX: OnceLock<HashMap<&'static str, LabelPair>> = OnceLock::new();
+    CATALOG_INDEX.get_or_init(|| {
+        let mut map = HashMap::with_capacity(APP_LABELS.len() * 2);
+        for &(key, zh, en) in APP_LABELS {
+            map.insert(key, (zh, en));
+        }
+        for &(key, zh, en) in APP_LABELS {
+            if let Some(stem) = key.strip_suffix(".exe") {
+                map.entry(stem).or_insert((zh, en));
+            }
+        }
+        map
+    })
+}
+
+#[inline]
 fn pick_label(zh: &'static str, en: &'static str, lang: Lang) -> &'static str {
     match lang {
         Lang::Zh => zh,
@@ -182,18 +202,33 @@ fn pick_label(zh: &'static str, en: &'static str, lang: Lang) -> &'static str {
     }
 }
 
-pub fn lookup_builtin_label(app: &str, lang: Lang) -> Option<&'static str> {
-    let low = app.trim().to_lowercase();
-    if let Some((_, zh, en)) = APP_LABELS.iter().find(|(k, _, _)| *k == low) {
-        return Some(pick_label(zh, en, lang));
+#[inline]
+fn lookup_pair(app: &str) -> Option<LabelPair> {
+    let trimmed = app.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-    if !low.ends_with(".exe") {
-        let with_exe = format!("{low}.exe");
-        if let Some((_, zh, en)) = APP_LABELS.iter().find(|(k, _, _)| *k == with_exe) {
-            return Some(pick_label(zh, en, lang));
+    let index = catalog_index();
+    if trimmed.is_ascii() && trimmed.len() <= 128 {
+        let mut buf = [0u8; 128];
+        for (dst, src) in buf[..trimmed.len()].iter_mut().zip(trimmed.bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        if let Ok(low) = std::str::from_utf8(&buf[..trimmed.len()]) {
+            return index.get(low).copied();
         }
     }
-    None
+    let low = trimmed.to_lowercase();
+    index.get(low.as_str()).copied()
+}
+
+#[inline]
+pub fn has_builtin_label(app: &str) -> bool {
+    lookup_pair(app).is_some()
+}
+
+pub fn lookup_builtin_label(app: &str, lang: Lang) -> Option<&'static str> {
+    lookup_pair(app).map(|(zh, en)| pick_label(zh, en, lang))
 }
 
 pub fn resolve_app_label(app: &str, app_meta: &HashMap<String, String>, lang: Lang) -> String {
@@ -217,6 +252,11 @@ mod tests {
     fn resolves_bilingual_labels_case_insensitively_and_meta_fallback() {
         let mut meta = HashMap::new();
         meta.insert("custom.exe".to_string(), "Custom Tool".to_string());
+
+        assert!(has_builtin_label("Chrome.EXE"));
+        assert!(has_builtin_label("chrome"));
+        assert!(has_builtin_label("哔哩哔哩.exe"));
+        assert!(!has_builtin_label("custom.exe"));
 
         assert_eq!(
             resolve_app_label("Chrome.EXE", &meta, Lang::Zh),

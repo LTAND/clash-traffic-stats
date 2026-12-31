@@ -6,6 +6,6 @@ pub enum AppCommand {
     ToggleAutostart,
     SyncAutostart(bool),
     SyncLang(Lang),
-    RefreshTrayTooltip,
+    CollectorUpdated,
     Quit,
 }

@@ -1,6 +1,8 @@
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::platform::{
     clash_verge_candidate_dirs, default_installed_data_base_dir, portable_anchor_dir,
@@ -169,27 +171,59 @@ fn parse_yaml_scalar(raw: &str) -> String {
     val.to_string()
 }
 
+/// Streams top-level controller/secret keys with a single reusable line buffer and early-exit,
+/// avoiding full multi-MB heap reads of large Clash `config.yaml` rule-set files.
 fn extract_top_level_fields(yaml_path: &Path) -> (String, String, String) {
     let mut controller = String::new();
     let mut controller_unix = String::new();
     let mut secret = String::new();
-    let Ok(content) = fs::read_to_string(yaml_path) else {
+    let Ok(file) = fs::File::open(yaml_path) else {
         return (controller, controller_unix, secret);
     };
 
-    for line in content.lines() {
-        // Ignore indented lines; we only want top-level keys
-        if line.starts_with(' ') || line.starts_with('\t') || line.trim_start().starts_with('#') {
+    let mut reader = BufReader::with_capacity(8 * 1024, file);
+    let mut buf = Vec::with_capacity(256);
+    let (mut seen_ctrl, mut seen_unix, mut seen_sec) = (false, false, false);
+
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // Fast-reject indented lines, comments, and blank lines at the byte level before UTF-8 validation.
+        if matches!(
+            buf.first(),
+            None | Some(b' ' | b'\t' | b'#' | b'\r' | b'\n')
+        ) {
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(&buf) else {
+            continue;
+        };
+        if line.trim_start().starts_with('#') {
             continue;
         }
         let Some((key, rest)) = line.split_once(':') else {
             continue;
         };
         match key.trim() {
-            "external-controller" => controller = parse_yaml_scalar(rest),
-            "external-controller-unix" => controller_unix = parse_yaml_scalar(rest),
-            "secret" => secret = parse_yaml_scalar(rest),
+            "external-controller" => {
+                controller = parse_yaml_scalar(rest);
+                seen_ctrl = true;
+            }
+            "external-controller-unix" => {
+                controller_unix = parse_yaml_scalar(rest);
+                seen_unix = true;
+            }
+            "secret" => {
+                secret = parse_yaml_scalar(rest);
+                seen_sec = true;
+            }
             _ => {}
+        }
+        if seen_ctrl && seen_unix && seen_sec {
+            break;
         }
     }
     (controller, controller_unix, secret)
@@ -232,51 +266,12 @@ fn split_host_port(controller: &str) -> Option<(String, u16)> {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "localhost" | "::1"
-    )
+    host.eq_ignore_ascii_case("127.0.0.1")
+        || host.eq_ignore_ascii_case("localhost")
+        || host.eq_ignore_ascii_case("::1")
 }
 
-pub fn read_clash_api_config(verge_dir: &Path) -> ClashApiConfig {
-    let (ctrl_v, unix_v, sec_v) = extract_top_level_fields(&verge_dir.join("clash-verge.yaml"));
-    let (ctrl_c, unix_c, sec_c) = extract_top_level_fields(&verge_dir.join("config.yaml"));
-
-    let (raw_controller, secret) = if !ctrl_v.is_empty() {
-        (ctrl_v, sec_v)
-    } else if !ctrl_c.is_empty() {
-        let s = if !sec_c.is_empty() { sec_c } else { sec_v };
-        (ctrl_c, s)
-    } else {
-        let s = if !sec_v.is_empty() { sec_v } else { sec_c };
-        #[cfg(unix)]
-        {
-            let raw_unix = if !unix_v.is_empty() { unix_v } else { unix_c };
-            if !raw_unix.is_empty() {
-                let allowed_loopback = is_safe_unix_socket_path(&raw_unix);
-                let raw_display = format!("unix:{raw_unix}");
-                return ClashApiConfig {
-                    host: "localhost".to_string(),
-                    port: 0,
-                    secret: s,
-                    allowed_loopback,
-                    raw_controller: raw_display,
-                    unix_socket: allowed_loopback.then(|| PathBuf::from(&raw_unix)),
-                };
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = (unix_v, unix_c);
-        return ClashApiConfig {
-            host: DEFAULT_CONTROLLER_HOST.to_string(),
-            port: DEFAULT_CONTROLLER_PORT,
-            secret: s,
-            allowed_loopback: true,
-            raw_controller: DEFAULT_CONTROLLER.to_string(),
-            unix_socket: None,
-        };
-    };
-
+fn build_tcp_controller_config(raw_controller: String, secret: String) -> ClashApiConfig {
     match split_host_port(&raw_controller) {
         Some((host, port)) => {
             let allowed_loopback = is_loopback_host(&host);
@@ -300,10 +295,110 @@ pub fn read_clash_api_config(verge_dir: &Path) -> ClashApiConfig {
     }
 }
 
+pub fn read_clash_api_config(verge_dir: &Path) -> ClashApiConfig {
+    let (ctrl_v, unix_v, sec_v) = extract_top_level_fields(&verge_dir.join("clash-verge.yaml"));
+    if !ctrl_v.is_empty() {
+        return build_tcp_controller_config(ctrl_v, sec_v);
+    }
+
+    let (ctrl_c, unix_c, sec_c) = extract_top_level_fields(&verge_dir.join("config.yaml"));
+    if !ctrl_c.is_empty() {
+        let s = if !sec_c.is_empty() { sec_c } else { sec_v };
+        return build_tcp_controller_config(ctrl_c, s);
+    }
+
+    let s = if !sec_v.is_empty() { sec_v } else { sec_c };
+    #[cfg(unix)]
+    {
+        let raw_unix = if !unix_v.is_empty() { unix_v } else { unix_c };
+        if !raw_unix.is_empty() {
+            let allowed_loopback = is_safe_unix_socket_path(&raw_unix);
+            let raw_display = format!("unix:{raw_unix}");
+            return ClashApiConfig {
+                host: "localhost".to_string(),
+                port: 0,
+                secret: s,
+                allowed_loopback,
+                raw_controller: raw_display,
+                unix_socket: allowed_loopback.then(|| PathBuf::from(&raw_unix)),
+            };
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (unix_v, unix_c);
+
+    ClashApiConfig {
+        host: DEFAULT_CONTROLLER_HOST.to_string(),
+        port: DEFAULT_CONTROLLER_PORT,
+        secret: s,
+        allowed_loopback: true,
+        raw_controller: DEFAULT_CONTROLLER.to_string(),
+        unix_socket: None,
+    }
+}
+
+type FileStamp = Option<(Option<SystemTime>, u64)>;
+
+fn stat_yaml(path: &Path) -> FileStamp {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+/// Stat-gated configuration watcher that avoids re-reading YAML files when `(mtime, size)` is unchanged.
+pub struct ClashConfigWatcher {
+    active_dir: PathBuf,
+    verge_stamp: FileStamp,
+    config_stamp: FileStamp,
+    cached: ClashApiConfig,
+}
+
+impl ClashConfigWatcher {
+    pub fn new(verge_dir: PathBuf) -> Self {
+        let verge_stamp = stat_yaml(&verge_dir.join("clash-verge.yaml"));
+        let config_stamp = stat_yaml(&verge_dir.join("config.yaml"));
+        let cached = read_clash_api_config(&verge_dir);
+        Self {
+            active_dir: verge_dir,
+            verge_stamp,
+            config_stamp,
+            cached,
+        }
+    }
+
+    pub fn current(&self) -> &ClashApiConfig {
+        &self.cached
+    }
+
+    pub fn refresh_if_changed(&mut self) -> &ClashApiConfig {
+        let mut next_verge = stat_yaml(&self.active_dir.join("clash-verge.yaml"));
+        let mut next_config = stat_yaml(&self.active_dir.join("config.yaml"));
+
+        if next_verge.is_none() && next_config.is_none() {
+            let candidate = default_clash_verge_dir();
+            if candidate != self.active_dir {
+                self.active_dir = candidate;
+                next_verge = stat_yaml(&self.active_dir.join("clash-verge.yaml"));
+                next_config = stat_yaml(&self.active_dir.join("config.yaml"));
+                self.verge_stamp = next_verge;
+                self.config_stamp = next_config;
+                self.cached = read_clash_api_config(&self.active_dir);
+                return &self.cached;
+            }
+        }
+
+        if next_verge != self.verge_stamp || next_config != self.config_stamp {
+            self.verge_stamp = next_verge;
+            self.config_stamp = next_config;
+            self.cached = read_clash_api_config(&self.active_dir);
+        }
+        &self.cached
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     fn make_temp_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -319,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_valid_clash_verge_yaml_with_comments() {
+    fn reads_valid_clash_verge_yaml_with_comments_and_watcher_detects_edits() {
         let dir = make_temp_dir("valid");
         fs::write(
             dir.join("clash-verge.yaml"),
@@ -327,13 +422,27 @@ mod tests {
         )
         .unwrap();
 
-        let cfg = read_clash_api_config(&dir);
-        let _ = fs::remove_dir_all(&dir);
-
+        let mut watcher = ClashConfigWatcher::new(dir.clone());
+        let cfg = watcher.current().clone();
         assert!(cfg.allowed_loopback);
         assert_eq!(cfg.host, "127.0.0.1");
         assert_eq!(cfg.port, 9123);
         assert_eq!(cfg.secret, "my-secret");
+
+        // Unchanged stat returns identical config
+        assert_eq!(watcher.refresh_if_changed(), &cfg);
+
+        // Edit file with different content/length -> watcher reloads automatically
+        fs::write(
+            dir.join("clash-verge.yaml"),
+            "external-controller: 127.0.0.1:9456\nsecret: 'updated-secret-value'\n",
+        )
+        .unwrap();
+        let updated = watcher.refresh_if_changed().clone();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(updated.port, 9456);
+        assert_eq!(updated.secret, "updated-secret-value");
     }
 
     #[test]

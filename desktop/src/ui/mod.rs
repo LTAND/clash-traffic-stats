@@ -10,9 +10,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -26,16 +25,31 @@ use gpui_kit::*;
 use crate::app_command::AppCommand;
 use crate::autostart;
 use crate::collector::{CollectorHandle, CollectorStatus};
-use crate::db::{
-    open_readonly, query_dashboard_with_drill, today_local_date, DashboardSnapshot, TimeRange,
-};
+use crate::db::{today_local_date, DashboardQueryCache, DashboardSnapshot, TimeRange};
 use crate::i18n::Lang;
 use crate::platform::ui_font_family;
 use crate::settings::{AppSettings, ThemePref, save_settings};
 use crate::updater::{self, UpdateCheckState, UpdateOutcome};
 
 pub use table_model::{SortKey, TableView, TrafficFilter};
-use table_model::{FlatRow, apply_toggle_expand_all, build_flat_rows, build_row_sizes};
+use table_model::{FlatRow, TableParams, apply_toggle_expand_all, build_prepared_table};
+use trend_chart::PreparedTrendModel;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewSignal {
+    CollectorUpdated,
+    SyncAutostart(bool),
+}
+
+pub struct TrafficViewInit {
+    pub db_path: PathBuf,
+    pub is_portable: bool,
+    pub session: Arc<Mutex<UiSessionState>>,
+    pub query_cache: Arc<Mutex<DashboardQueryCache>>,
+    pub cmd_tx: Sender<AppCommand>,
+    pub collector: Arc<Mutex<CollectorHandle>>,
+    pub signal_rx: Receiver<ViewSignal>,
+}
 
 #[derive(Debug, Clone)]
 pub struct UiSessionState {
@@ -89,10 +103,12 @@ pub struct TrafficDashboardView {
     pub lang: Lang,
     pub theme_pref: ThemePref,
     pub session: Arc<Mutex<UiSessionState>>,
+    pub query_cache: Arc<Mutex<DashboardQueryCache>>,
     pub cmd_tx: Sender<AppCommand>,
     pub collector: Arc<Mutex<CollectorHandle>>,
-    pub status: CollectorStatus,
+    pub status: Arc<CollectorStatus>,
     pub snapshot: DashboardSnapshot,
+    pub trend_model: PreparedTrendModel,
     pub db_read_error: Option<String>,
     pub range: TimeRange,
     pub view: TableView,
@@ -104,6 +120,8 @@ pub struct TrafficDashboardView {
     pub expanded_apps: HashSet<String>,
     pub flat_rows: Vec<FlatRow>,
     pub row_sizes: Rc<Vec<Size<Pixels>>>,
+    pub expandable_count: usize,
+    pub all_expanded: bool,
     pub table_scroll_handle: VirtualListScrollHandle,
     pub selected_day: Option<String>,
     pub chart_collapsed: bool,
@@ -115,7 +133,15 @@ pub struct TrafficDashboardView {
     _load_task: Option<Task<()>>,
     _update_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
-    _refresh_task: Task<()>,
+    _signal_task: Task<()>,
+}
+
+impl Drop for TrafficDashboardView {
+    fn drop(&mut self) {
+        if let Ok(c) = self.collector.lock() {
+            c.unregister_ui_observer();
+        }
+    }
 }
 
 pub fn apply_brand_theme(cx: &mut App) {
@@ -172,15 +198,17 @@ fn apply_theme_pref(pref: ThemePref, window: &mut Window, cx: &mut App) {
 }
 
 impl TrafficDashboardView {
-    pub fn new(
-        db_path: PathBuf,
-        is_portable: bool,
-        session: Arc<Mutex<UiSessionState>>,
-        cmd_tx: Sender<AppCommand>,
-        collector: Arc<Mutex<CollectorHandle>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(init: TrafficViewInit, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let TrafficViewInit {
+            db_path,
+            is_portable,
+            session,
+            query_cache,
+            cmd_tx,
+            collector,
+            signal_rx,
+        } = init;
+
         let initial = session
             .lock()
             .map(|s| s.clone())
@@ -198,51 +226,54 @@ impl TrafficDashboardView {
 
         let (status, cur_gen) = collector
             .lock()
-            .map(|c| (c.snapshot_status(), c.flush_generation()))
-            .unwrap_or_default();
+            .map(|c| {
+                c.register_ui_observer();
+                (c.snapshot_status(), c.flush_generation())
+            })
+            .unwrap_or_else(|_| (Arc::new(CollectorStatus::default()), 0));
+
         let today = today_local_date();
         let snapshot = DashboardSnapshot::empty(today);
-        let flat_rows = build_flat_rows(
+        let trend_model = PreparedTrendModel::from_series(&snapshot.daily_series);
+        let prepared = build_prepared_table(
             &snapshot,
-            initial.view,
-            initial.filter,
-            &initial.search_query,
-            initial.sort_key,
-            initial.sort_desc,
-            &initial.expanded_apps,
+            TableParams {
+                view: initial.view,
+                filter: initial.filter,
+                search_query: &initial.search_query,
+                sort_key: initial.sort_key,
+                sort_desc: initial.sort_desc,
+                expanded_apps: &initial.expanded_apps,
+                lang: initial.lang,
+            },
         );
-        let row_sizes = Rc::new(build_row_sizes(&flat_rows));
         let table_scroll_handle = VirtualListScrollHandle::new();
 
         let sub_search = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.search_query = input.read(cx).value().to_string();
+                let next_val = input.read(cx).value().to_string();
+                if next_val.trim() == this.search_query.trim() {
+                    this.search_query = next_val;
+                    this.sync_session(|s| s.search_query = this.search_query.clone());
+                    return;
+                }
+                this.search_query = next_val;
                 this.sync_session(|s| s.search_query = this.search_query.clone());
                 this.rebuild_flat_rows();
                 cx.notify();
             }
         });
 
-        let refresh_task = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(2))
-                    .await;
-                let ok = this.update(cx, |view, cx| {
-                    let (next_status, cur_gen) = view
-                        .collector
-                        .lock()
-                        .map(|c| (c.snapshot_status(), c.flush_generation()))
-                        .unwrap_or_default();
-                    view.status = next_status;
-                    if let Ok(s) = view.session.lock() {
-                        view.autostart_enabled = s.autostart_enabled;
+        let signal_task = cx.spawn(async move |this, cx| {
+            while let Ok(sig) = signal_rx.recv().await {
+                let ok = this.update(cx, |view, cx| match sig {
+                    ViewSignal::CollectorUpdated => view.on_collector_updated(cx),
+                    ViewSignal::SyncAutostart(enabled) => {
+                        if view.autostart_enabled != enabled {
+                            view.autostart_enabled = enabled;
+                            cx.notify();
+                        }
                     }
-                    let today = today_local_date();
-                    if cur_gen != view.loaded_flush_gen || today != view.loaded_today {
-                        view.trigger_async_reload(false, cx);
-                    }
-                    cx.notify();
                 });
                 if ok.is_err() {
                     break;
@@ -256,10 +287,12 @@ impl TrafficDashboardView {
             lang: initial.lang,
             theme_pref: initial.theme,
             session,
+            query_cache,
             cmd_tx,
             collector,
             status,
             snapshot,
+            trend_model,
             db_read_error: None,
             range: initial.range,
             view: initial.view,
@@ -269,8 +302,10 @@ impl TrafficDashboardView {
             sort_key: initial.sort_key,
             sort_desc: initial.sort_desc,
             expanded_apps: initial.expanded_apps,
-            flat_rows,
-            row_sizes,
+            flat_rows: prepared.rows,
+            row_sizes: Rc::new(prepared.row_sizes),
+            expandable_count: prepared.expandable_count,
+            all_expanded: prepared.all_expanded,
             table_scroll_handle,
             selected_day: initial.selected_day,
             chart_collapsed: initial.chart_collapsed,
@@ -282,10 +317,40 @@ impl TrafficDashboardView {
             _load_task: None,
             _update_task: None,
             _subscriptions: vec![sub_search],
-            _refresh_task: refresh_task,
+            _signal_task: signal_task,
         };
-        this.trigger_async_reload(false, cx);
+        this.trigger_async_reload(cx);
         this
+    }
+
+    pub fn on_collector_updated(&mut self, cx: &mut Context<Self>) {
+        let Ok((next_status, cur_gen)) = self
+            .collector
+            .lock()
+            .map(|c| (c.snapshot_status(), c.flush_generation()))
+        else {
+            return;
+        };
+
+        let today = today_local_date();
+        let need_reload = cur_gen != self.loaded_flush_gen || today != self.loaded_today;
+        let status_changed = !Arc::ptr_eq(&self.status, &next_status) && self.status != next_status;
+        self.status = next_status;
+
+        if need_reload {
+            self.trigger_async_reload(cx);
+        }
+        if status_changed {
+            cx.notify();
+        }
+    }
+
+    pub fn request_manual_refresh(&mut self, cx: &mut Context<Self>) {
+        if let Ok(c) = self.collector.lock() {
+            c.request_flush();
+            self.status = c.snapshot_status();
+        }
+        self.trigger_async_reload(cx);
     }
 
     fn sync_session(&self, f: impl FnOnce(&mut UiSessionState)) {
@@ -311,16 +376,22 @@ impl TrafficDashboardView {
     }
 
     pub fn rebuild_flat_rows(&mut self) {
-        self.flat_rows = build_flat_rows(
+        let prepared = build_prepared_table(
             &self.snapshot,
-            self.view,
-            self.filter,
-            &self.search_query,
-            self.sort_key,
-            self.sort_desc,
-            &self.expanded_apps,
+            TableParams {
+                view: self.view,
+                filter: self.filter,
+                search_query: &self.search_query,
+                sort_key: self.sort_key,
+                sort_desc: self.sort_desc,
+                expanded_apps: &self.expanded_apps,
+                lang: self.lang,
+            },
         );
-        self.row_sizes = Rc::new(build_row_sizes(&self.flat_rows));
+        self.flat_rows = prepared.rows;
+        self.row_sizes = Rc::new(prepared.row_sizes);
+        self.expandable_count = prepared.expandable_count;
+        self.all_expanded = prepared.all_expanded;
     }
 
     pub fn toggle_expand(&mut self, app: &str, cx: &mut Context<Self>) {
@@ -358,19 +429,13 @@ impl TrafficDashboardView {
         cx.notify();
     }
 
-    pub fn trigger_async_reload(&mut self, request_flush: bool, cx: &mut Context<Self>) {
-        if request_flush
-            && let Ok(c) = self.collector.lock()
-        {
-            c.request_flush();
-            self.status = c.snapshot_status();
-        }
+    pub fn trigger_async_reload(&mut self, cx: &mut Context<Self>) {
         let target_gen = self
             .collector
             .lock()
             .map(|c| c.flush_generation())
             .unwrap_or(self.loaded_flush_gen);
-        let db_path = self.db_path.clone();
+        let cache_handle = Arc::clone(&self.query_cache);
         let range = self.range;
         let today = today_local_date();
         let drill_day = self.selected_day.clone();
@@ -382,7 +447,12 @@ impl TrafficDashboardView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    load_snapshot(&db_path, range, today, drill_day.as_deref(), lang)
+                    match cache_handle.lock() {
+                        Ok(mut cache) => {
+                            cache.load(target_gen, range, today, drill_day.as_deref(), lang)
+                        }
+                        Err(_) => (DashboardSnapshot::empty(today), None),
+                    }
                 })
                 .await;
 
@@ -393,6 +463,7 @@ impl TrafficDashboardView {
                 let (mut snap, err) = result;
                 // Re-apply current language in case the user toggled it while the query ran.
                 snap.relocalize_labels(view.lang);
+                view.trend_model = PreparedTrendModel::from_series(&snap.daily_series);
                 view.snapshot = snap;
                 view.db_read_error = err;
                 view.loaded_flush_gen = target_gen;
@@ -411,14 +482,14 @@ impl TrafficDashboardView {
             self.selected_day = Some(day);
         }
         self.sync_session(|s| s.selected_day = self.selected_day.clone());
-        self.trigger_async_reload(false, cx);
+        self.trigger_async_reload(cx);
         cx.notify();
     }
 
     pub fn clear_drill_day(&mut self, cx: &mut Context<Self>) {
         if self.selected_day.take().is_some() {
             self.sync_session(|s| s.selected_day = None);
-            self.trigger_async_reload(false, cx);
+            self.trigger_async_reload(cx);
             cx.notify();
         }
     }
@@ -530,7 +601,7 @@ impl TrafficDashboardView {
                 s.selected_day = None;
             });
             self.persist_settings();
-            self.trigger_async_reload(false, cx);
+            self.trigger_async_reload(cx);
             cx.notify();
         }
     }
@@ -602,32 +673,6 @@ impl TrafficDashboardView {
     }
 }
 
-fn load_snapshot(
-    db_path: &std::path::Path,
-    range: TimeRange,
-    today: jiff::civil::Date,
-    drill_day: Option<&str>,
-    lang: Lang,
-) -> (DashboardSnapshot, Option<String>) {
-    if !db_path.exists() {
-        return (DashboardSnapshot::empty(today), None);
-    }
-    let t = lang.texts();
-    match open_readonly(db_path) {
-        Ok(conn) => match query_dashboard_with_drill(&conn, range, today, drill_day, lang) {
-            Ok(snap) => (snap, None),
-            Err(e) => (
-                DashboardSnapshot::empty(today),
-                Some(format!("{}: {e}", t.db_read_error_prefix)),
-            ),
-        },
-        Err(e) => (
-            DashboardSnapshot::empty(today),
-            Some(format!("{}: {e}", t.db_open_error_prefix)),
-        ),
-    }
-}
-
 impl Render for TrafficDashboardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let avail_w = (f32::from(window.viewport_size().width) - 50.0).max(820.0);
@@ -639,6 +684,7 @@ impl Render for TrafficDashboardView {
         let muted_fg = cx.theme().muted_foreground;
         let app_count = self.snapshot.apps.len();
         let domain_count = self.snapshot.domains.len();
+        let (status_tag, collector_banner) = self.collector_badge_and_banner();
 
         v_flex()
             .size_full()
@@ -646,7 +692,7 @@ impl Render for TrafficDashboardView {
             .bg(bg)
             .text_color(fg)
             .font_family(ui_font_family())
-            .child(self.render_title_bar(is_dark, cx))
+            .child(self.render_title_bar(is_dark, status_tag, cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -656,7 +702,7 @@ impl Render for TrafficDashboardView {
                     .px_4()
                     .py_2p5()
                     .gap_2p5()
-                    .child(self.render_range_bar(cx))
+                    .child(self.render_range_bar(collector_banner, cx))
                     .child(self.render_kpis(cx))
                     .when(self.range != TimeRange::Today, |this| {
                         this.child(self.render_trend_chart(cx))

@@ -18,25 +18,41 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use async_channel::Sender;
+use async_channel::{Sender, TrySendError};
 use gpui_kit::*;
 
 use crate::app_command::AppCommand;
 use crate::collector::{spawn_collector, CollectorHandle};
 use crate::config::{default_clash_verge_dir, LaunchOptions};
+use crate::db::DashboardQueryCache;
 use crate::single_instance::{AcquireResult, SingleInstanceGuard};
 use crate::tray::TrayController;
 use crate::ui::format::format_bytes;
-use crate::ui::{TrafficDashboardView, UiSessionState};
+use crate::ui::{TrafficDashboardView, TrafficViewInit, UiSessionState, ViewSignal};
 
-fn open_or_focus_window(
+#[derive(Clone)]
+struct AppHandles {
     db_path: PathBuf,
     is_portable: bool,
     session: Arc<Mutex<UiSessionState>>,
+    query_cache: Arc<Mutex<DashboardQueryCache>>,
     cmd_tx: Sender<AppCommand>,
     collector: Arc<Mutex<CollectorHandle>>,
-    cx: &mut App,
-) {
+    view_tx: Arc<Mutex<Option<Sender<ViewSignal>>>>,
+}
+
+fn dispatch_view_signal(slot: &Arc<Mutex<Option<Sender<ViewSignal>>>>, signal: ViewSignal) {
+    let Ok(mut guard) = slot.lock() else {
+        return;
+    };
+    if let Some(tx) = guard.as_ref()
+        && matches!(tx.try_send(signal), Err(TrySendError::Closed(_)))
+    {
+        *guard = None;
+    }
+}
+
+fn open_or_focus_window(handles: &AppHandles, cx: &mut App) {
     if let Some(handle) = cx.windows().into_iter().next() {
         let _ = handle.update(cx, |_, window, _| {
             window.activate_window();
@@ -45,7 +61,7 @@ fn open_or_focus_window(
         return;
     }
 
-    let cur_lang = session.lock().map(|s| s.lang).unwrap_or_default();
+    let cur_lang = handles.session.lock().map(|s| s.lang).unwrap_or_default();
     let bounds = Bounds::centered(None, size(px(1120.), px(740.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -57,10 +73,23 @@ fn open_or_focus_window(
         ..gpui_kit::component::TitleBar::window_options()
     };
 
+    let (signal_tx, signal_rx) = async_channel::unbounded::<ViewSignal>();
+    if let Ok(mut guard) = handles.view_tx.lock() {
+        *guard = Some(signal_tx);
+    }
+
+    let init = TrafficViewInit {
+        db_path: handles.db_path.clone(),
+        is_portable: handles.is_portable,
+        session: Arc::clone(&handles.session),
+        query_cache: Arc::clone(&handles.query_cache),
+        cmd_tx: handles.cmd_tx.clone(),
+        collector: Arc::clone(&handles.collector),
+        signal_rx,
+    };
+
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| {
-            TrafficDashboardView::new(db_path, is_portable, session, cmd_tx, collector, window, cx)
-        })
+        cx.new(|cx| TrafficDashboardView::new(init, window, cx))
     })
     .detach_and_log_err(cx);
     cx.activate(true);
@@ -121,6 +150,7 @@ fn main() {
         &initial_settings,
         initial_autostart,
     )));
+    let query_cache = Arc::new(Mutex::new(DashboardQueryCache::new(db_path.clone())));
 
     let verge_dir = default_clash_verge_dir();
     let collector = Arc::new(Mutex::new(spawn_collector(
@@ -129,47 +159,36 @@ fn main() {
         Some(cmd_tx.clone()),
     )));
 
-    let start_minimized = opts.minimized;
-    let db_for_reopen = db_path.clone();
-    let session_for_reopen = Arc::clone(&session);
-    let tx_for_reopen = cmd_tx.clone();
-    let coll_for_reopen = Arc::clone(&collector);
+    let handles = AppHandles {
+        db_path,
+        is_portable,
+        session,
+        query_cache,
+        cmd_tx,
+        collector,
+        view_tx: Arc::new(Mutex::new(None)),
+    };
 
-    let db_for_loop = db_path.clone();
-    let session_for_loop = Arc::clone(&session);
-    let tx_for_loop = cmd_tx.clone();
-    let coll_for_loop = Arc::clone(&collector);
-    let coll_for_exit = Arc::clone(&collector);
+    let start_minimized = opts.minimized;
+    let handles_for_reopen = handles.clone();
+    let handles_for_loop = handles.clone();
 
     let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
     app.on_reopen(move |cx| {
-        open_or_focus_window(
-            db_for_reopen.clone(),
-            is_portable,
-            Arc::clone(&session_for_reopen),
-            tx_for_reopen.clone(),
-            Arc::clone(&coll_for_reopen),
-            cx,
-        );
+        open_or_focus_window(&handles_for_reopen, cx);
     });
     app.run(move |cx| {
         gpui_kit::init(cx);
 
-        let tray = TrayController::new(initial_autostart, initial_lang, cmd_tx.clone()).ok();
+        let tray =
+            TrayController::new(initial_autostart, initial_lang, handles.cmd_tx.clone()).ok();
         if tray.is_some() {
             // Keep running in the system tray when the main window is closed.
             cx.set_quit_mode(QuitMode::Explicit);
         }
 
         if !start_minimized {
-            open_or_focus_window(
-                db_path.clone(),
-                is_portable,
-                Arc::clone(&session),
-                cmd_tx.clone(),
-                Arc::clone(&collector),
-                cx,
-            );
+            open_or_focus_window(&handles, cx);
         }
 
         let tray_handle = std::rc::Rc::new(tray);
@@ -178,32 +197,24 @@ fn main() {
                 let mut should_quit = false;
                 cx.update(|cx| match cmd {
                     AppCommand::ShowWindow => {
-                        open_or_focus_window(
-                            db_for_loop.clone(),
-                            is_portable,
-                            Arc::clone(&session_for_loop),
-                            tx_for_loop.clone(),
-                            Arc::clone(&coll_for_loop),
-                            cx,
-                        );
+                        open_or_focus_window(&handles_for_loop, cx);
                     }
                     AppCommand::ToggleAutostart => {
                         if let Ok(enabled) = autostart::toggle_autostart() {
-                            if let Ok(mut s) = session_for_loop.lock() {
+                            if let Ok(mut s) = handles_for_loop.session.lock() {
                                 s.autostart_enabled = enabled;
                             }
                             if let Some(t) = tray_handle.as_ref() {
                                 t.set_autostart_checked(enabled);
                             }
-                            if let Some(handle) = cx.windows().into_iter().next() {
-                                let _ = handle.update(cx, |_, _, cx| {
-                                    cx.refresh_windows();
-                                });
-                            }
+                            dispatch_view_signal(
+                                &handles_for_loop.view_tx,
+                                ViewSignal::SyncAutostart(enabled),
+                            );
                         }
                     }
                     AppCommand::SyncAutostart(enabled) => {
-                        if let Ok(mut s) = session_for_loop.lock() {
+                        if let Ok(mut s) = handles_for_loop.session.lock() {
                             s.autostart_enabled = enabled;
                         }
                         if let Some(t) = tray_handle.as_ref() {
@@ -214,13 +225,28 @@ fn main() {
                         if let Some(t) = tray_handle.as_ref() {
                             t.set_lang(lang);
                         }
-                        refresh_tray_tooltip(&tray_handle, &coll_for_loop, &session_for_loop);
+                        refresh_tray_tooltip(
+                            &tray_handle,
+                            &handles_for_loop.collector,
+                            &handles_for_loop.session,
+                        );
                     }
-                    AppCommand::RefreshTrayTooltip => {
-                        refresh_tray_tooltip(&tray_handle, &coll_for_loop, &session_for_loop);
+                    AppCommand::CollectorUpdated => {
+                        if let Ok(c) = handles_for_loop.collector.lock() {
+                            c.clear_notify_pending();
+                        }
+                        refresh_tray_tooltip(
+                            &tray_handle,
+                            &handles_for_loop.collector,
+                            &handles_for_loop.session,
+                        );
+                        dispatch_view_signal(
+                            &handles_for_loop.view_tx,
+                            ViewSignal::CollectorUpdated,
+                        );
                     }
                     AppCommand::Quit => {
-                        if let Ok(mut c) = coll_for_exit.lock() {
+                        if let Ok(mut c) = handles_for_loop.collector.lock() {
                             c.shutdown();
                         }
                         should_quit = true;

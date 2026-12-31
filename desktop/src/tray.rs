@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use async_channel::Sender;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -13,6 +15,7 @@ pub struct TrayController {
     show_item: MenuItem,
     autostart_item: CheckMenuItem,
     quit_item: MenuItem,
+    last_tooltip: RefCell<String>,
 }
 
 impl TrayController {
@@ -79,6 +82,7 @@ impl TrayController {
             show_item,
             autostart_item,
             quit_item,
+            last_tooltip: RefCell::new(t.app_title.to_string()),
         })
     }
 
@@ -90,6 +94,13 @@ impl TrayController {
     }
 
     pub fn set_tooltip(&self, text: &str) {
+        let mut last = self.last_tooltip.borrow_mut();
+        if last.as_str() == text {
+            return;
+        }
+        last.clear();
+        last.push_str(text);
+        drop(last);
         let _ = self.tray.set_tooltip(Some(text));
     }
 

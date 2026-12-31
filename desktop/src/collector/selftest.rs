@@ -81,15 +81,11 @@ pub fn run_self_test() -> Result<(), String> {
         let today = today_local_date();
         let today_iso = format_date(today);
 
-        let p1 = http
-            .fetch_connections(&cfg)
+        http.fetch_and_track(&cfg, &mut tracker, &today_iso)
             .map_err(|e| format!("fetch 1 failed: {e:?}"))?;
-        tracker.process_snapshot(&p1, &today_iso);
 
-        let p2 = http
-            .fetch_connections(&cfg)
+        http.fetch_and_track(&cfg, &mut tracker, &today_iso)
             .map_err(|e| format!("fetch 2 failed: {e:?}"))?;
-        tracker.process_snapshot(&p2, &today_iso);
 
         flush_pending(&mut db, &mut tracker.pending)
             .map_err(|e| format!("flush failed: {e}"))?;
