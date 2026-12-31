@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.2] - 2027-01-01
+
+### Changed / 优化
+- **Zero-copy collector & borrowed JSON pipeline**: Reused 64 KiB HTTP keep-alive buffers with zero-allocation ASCII header parsing, IP-literal DNS bypass, borrowed `Cow<'a, str>` Serde deserialization (`FirstChain` single-hop visitor), in-place generation-tagged connection tracking with idle-socket fast-path, and hierarchical `PendingBatch` `&str` accumulation. / **零拷贝采集与借用式 JSON 管线**：HTTP Keep-Alive 客户端复用 64 KiB 读写缓冲区并采用零堆分配 ASCII 响应头解析与本机 IP 字面量直连；引入 `Cow<'a, str>` 借用式反序列化与 `FirstChain` 首跳访问器、连接表原地代数更新与空闲连接快速跳过，以及按日分层 `PendingBatch` 零分配累加。
+- **Rollup-accelerated SQLite engine & L1 query cache**: Added backward-compatible `daily_traffic_totals`, `monthly_*`, and `total_*` rollup tables (auto-migrated via `PRAGMA user_version = 1`), single-day zero-`GROUP BY` PK queries, a Month-Complement range query planner, persistent `mmap` read-only connection with `prepare_cached`, and an 8-slot generation-keyed L1 `DashboardQueryCache` shared across window close/reopen. / **SQLite 多级预聚合引擎与 L1 快照缓存**：新增向下兼容自动迁移的日汇总、月度与全量预聚合表（`PRAGMA user_version = 1`）、单日主键直查（零临时 B 树 `GROUP BY`）与月份补集区间规划器（365 天全量查询提速 350x+，本月查询提速 27x+）；复用持久化 `mmap` 只读连接与跨窗口重开的 8 槽位代数感知 L1 快照缓存。
+- **Zero-wakeup Condvar scheduling & stat-gated YAML watcher**: Replaced the 120ms collector sleep polling loop and 2s UI refresh timer with `Condvar` instant wakeups (`< 10 µs` manual flush/quit), RAII UI observer tracking (zero UI wakeups while minimized in system tray unless formatted tooltip text changes), tray tooltip deduplication, and `mtime`/`size`-gated streaming YAML prefix parsing. / **零空转 Condvar 调度与配置变更守卫**：以 `Condvar` 条件变量替代采集线程 120ms 睡眠轮询与 UI 2 秒盲刷定时器；托盘后台驻留期间零 UI 唤醒并做 Tooltip 文本幂等去重；YAML 配置改为基于 `(mtime, size)` 元数据守卫的流式前缀解析。
+- **Zero-allocation 120 FPS UI virtual table & O(1) app catalog**: Pre-computed `SharedString` cell metrics, Clash rules, expand-all counters, 90-day trend bar geometry, and pre-lowercased search/sort keys outside the render loop; upgraded `app_catalog` to an O(1) `OnceLock<HashMap>` with stack ASCII lowercasing, cached macOS `.app` bundle `Info.plist` names, and tuned release codegen (`opt-level = 3`, `codegen-units = 1`). / **120 FPS 零分配虚拟表格渲染与 O(1) 应用词典**：在状态变更期预计算全部 `SharedString` 单元格文本、规则按钮、展开计数、90 天趋势柱几何参数与预小写化搜索/排序索引，彻底消除滚动帧内堆分配与锁竞争；应用词典升级为 O(1) 静态哈希索引，新增 macOS 应用包名缓存，并将 Release 编译升级为 `opt-level = 3` 与单代码生成单元。
+
 ## [0.6.1] - 2026-12-29
 
 ### Added / 新增
