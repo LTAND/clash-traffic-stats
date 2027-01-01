@@ -143,10 +143,20 @@ if ($Version) {
             $tmpl = @"
 ## [$Version] - $today
 
-### Added / 新增
+### 中文
+
+#### 新增
 - TBD
 
-### Fixed / 修复
+#### 修复
+- TBD
+
+### English
+
+#### Added
+- TBD
+
+#### Fixed
 - TBD
 
 "@

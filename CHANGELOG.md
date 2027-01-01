@@ -6,6 +6,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.3] - 2027-01-01
+
+### 中文
+
+#### 新增
+- **应用内更新推送与直连升级**：启动窗口 3 秒后自动静默检查 GitHub Releases；发现新版本时推送非自动关闭通知并在标题栏「指南」左侧显示「升级 vX.Y.Z」入口，点击即可在应用内流式下载对应安装包、通过纯 Rust FIPS 180-4 SHA-256 校验 `SHA256SUMS.txt` 后直接升级（支持 Windows 安装版与便携版无窗口自替换、macOS `.dmg` 挂载以及 Linux 便携版原子替换与 `.deb` 打开），仅升级失败时提供手动下载兜底。
+
+#### 优化
+- **使用指南视觉与文案精简**：去除冗余圆角卡片套嵌、彩色语义标签与人造 `1.`–`6.` 编号，改为扁平单层 `1px` 分割线布局与 4 个清晰章节（连接与采集、界面与分流规则、托盘与本地数据、版本升级与反馈），地址与运行模式改用键值行展示，更新进度改用文字与 4px 细进度条呈现。
+- **中英文发版日志分离**：`release.yml` 与 `scripts/release.ps1` 模板改为完全独立的「中文」与「English」章节，不再中英混排。
+
+### English
+
+#### Added
+- **In-app update push and SHA-256-verified upgrades**: Silently checks GitHub Releases 3 seconds after window startup, pushes a persistent notification and a compact title-bar Upgrade button when a newer version is available, streams the matching package with redirect host allowlisting, verifies its SHA-256 against `SHA256SUMS.txt` using pure-Rust FIPS 180-4 hashing, and applies the upgrade directly across Windows (installer and self-replacing portable ZIP), macOS (`.dmg`), and Linux (atomic portable tarball swap and `.deb`). Manual browser download is kept only as an error fallback.
+
+#### Changed
+- **De-slopped Usage Guide**: Replaced nested rounded cards, decorative semantic pills, and artificial `1.`–`6.` numbering with a flat single-surface layout, hairline dividers, 4 concise unnumbered sections, quiet key-value metadata rows, and text-first upgrade progress with a 4px bar.
+- **Separated bilingual release notes**: Updated `release.yml` and `scripts/release.ps1` so Chinese and English release notes render in completely separate `## 中文` and `## English` sections instead of mixed inline lines.
+
 ## [0.6.2] - 2027-01-01
 
 ### Changed / 优化
