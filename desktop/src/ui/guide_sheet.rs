@@ -1,10 +1,10 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::collector::CollectorPhase;
+use crate::ui::format::format_bytes;
 use crate::updater::{self, UpdateCheckState};
 
 use super::TrafficDashboardView;
@@ -22,23 +22,20 @@ fn phase_label(phase: CollectorPhase) -> &'static str {
     }
 }
 
-fn guide_section(
-    card_bg: Hsla,
+fn guide_block(
     border: Hsla,
     fg: Hsla,
     muted_fg: Hsla,
+    first: bool,
     title: &'static str,
     body: &'static str,
     extra: Option<AnyElement>,
 ) -> impl IntoElement {
-    let mut card = v_flex()
-        .w_full()
-        .p_3()
-        .gap_1p5()
-        .rounded_lg()
-        .bg(card_bg)
-        .border_1()
-        .border_color(border)
+    let mut section = v_flex().w_full().gap_1p5();
+    if !first {
+        section = section.pt_4().border_t_1().border_color(border);
+    }
+    section = section
         .child(
             div()
                 .text_sm()
@@ -49,14 +46,35 @@ fn guide_section(
         .child(
             div()
                 .text_xs()
-                .line_height(px(18.))
+                .line_height(px(19.))
                 .text_color(muted_fg)
                 .child(body),
         );
     if let Some(el) = extra {
-        card = card.child(el);
+        section = section.child(el);
     }
-    card
+    section
+}
+
+fn kv_row(muted_fg: Hsla, fg: Hsla, label: &'static str, value: String) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .pt_1()
+        .text_xs()
+        .child(div().text_color(muted_fg).child(label))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .child(value),
+        )
 }
 
 pub(super) fn open_usage_guide(
@@ -64,7 +82,7 @@ pub(super) fn open_usage_guide(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = updater::current_app_version();
 
     window.open_sheet(cx, move |sheet, _window, cx| {
         let (lang, db_path_text, is_portable, ctrl_display, phase, update_state) = {
@@ -80,40 +98,48 @@ pub(super) fn open_usage_guide(
         };
         let t = lang.texts();
         let theme = cx.theme();
-        let card_bg = theme.secondary.opacity(0.5);
         let border = theme.border;
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
+        let track_bg = theme.secondary;
+        let accent = theme.primary;
+        let danger = theme.danger;
         let proxy_color = theme.blue;
         let direct_color = theme.green;
         let db_for_copy = db_path_text.clone();
-        let db_display = db_path_text;
-        let is_checking = matches!(update_state, UpdateCheckState::Checking);
-        let view_for_update = view.clone();
+        let is_busy = matches!(
+            update_state,
+            UpdateCheckState::Checking
+                | UpdateCheckState::Downloading { .. }
+                | UpdateCheckState::Verifying(_)
+                | UpdateCheckState::Installing(_)
+        );
+        let view_for_check = view.clone();
         let diag_phase = phase_label(phase);
+        let version_for_diag = version.clone();
 
         let title = h_flex()
             .items_center()
             .gap_2()
-            .child(Icon::default().data(LOGO_SVG).size(px(20.)))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(t.guide_title))
+            .child(Icon::default().data(LOGO_SVG).size(px(18.)))
             .child(
-                Tag::secondary()
-                    .rounded_full()
-                    .xsmall()
+                div()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(fg)
+                    .child(t.guide_title),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted_fg)
                     .child(format!("v{version}")),
             );
 
-        let s1_extra = h_flex()
-            .mt_1()
-            .items_center()
-            .gap_2()
-            .text_xs()
-            .child(div().text_color(muted_fg).child(t.guide_s1_controller_label))
-            .child(Tag::info().outline().xsmall().child(ctrl_display));
+        let s1_extra = kv_row(muted_fg, fg, t.guide_s1_controller_label, ctrl_display);
 
         let s2_extra = h_flex()
-            .mt_1()
+            .pt_1()
             .items_center()
             .gap_4()
             .text_xs()
@@ -132,22 +158,27 @@ pub(super) fn open_usage_guide(
                     .child(div().text_color(fg).child(t.direct_short)),
             );
 
-        let mode_tag = if is_portable {
-            Tag::success().outline().xsmall().child(t.guide_mode_portable)
+        let mode_label = if is_portable {
+            t.guide_mode_portable
         } else {
-            Tag::info().outline().xsmall().child(t.guide_mode_installed)
+            t.guide_mode_installed
         };
 
-        let s4_extra = v_flex()
-            .mt_1()
-            .gap_1p5()
-            .child(h_flex().items_center().gap_2().child(mode_tag))
+        let s3_extra = v_flex()
+            .gap_2()
+            .child(kv_row(
+                muted_fg,
+                fg,
+                t.guide_mode_label,
+                mode_label.to_string(),
+            ))
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
                     .gap_2()
-                    .p_2()
+                    .px_2p5()
+                    .py_1p5()
                     .rounded_md()
                     .bg(theme.table)
                     .border_1()
@@ -161,11 +192,11 @@ pub(super) fn open_usage_guide(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(db_display),
+                            .child(db_path_text),
                     )
                     .child(
                         Button::new("guide-copy-db-path")
-                            .outline()
+                            .ghost()
                             .xsmall()
                             .icon(IconName::Copy)
                             .label(t.guide_copy_db_path)
@@ -184,76 +215,200 @@ pub(super) fn open_usage_guide(
         let status_row: Option<AnyElement> = match update_state {
             UpdateCheckState::Idle => None,
             UpdateCheckState::Checking => Some(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Tag::info().outline().xsmall().child(t.update_checking))
+                div()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(t.update_checking)
                     .into_any_element(),
             ),
             UpdateCheckState::UpToDate { latest } => Some(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Tag::success()
-                            .outline()
-                            .xsmall()
-                            .child(lang.format_update_up_to_date(&latest.to_string())),
-                    )
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(lang.format_update_up_to_date(&latest.to_string()))
                     .into_any_element(),
             ),
             UpdateCheckState::UpdateAvailable(info) => {
-                let download_url = info.html_url;
-                let badge = lang.format_update_available_badge(&info.version.to_string());
+                let ver = info.version.to_string();
+                let view_for_upgrade = view.clone();
                 Some(
                     h_flex()
+                        .w_full()
                         .flex_wrap()
                         .items_center()
+                        .justify_between()
                         .gap_2()
-                        .child(Tag::warning().outline().xsmall().child(badge))
                         .child(
-                            Button::new("guide-open-download")
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(lang.format_update_available_badge(&ver)),
+                        )
+                        .child(
+                            Button::new("guide-upgrade-now")
                                 .primary()
                                 .xsmall()
-                                .icon(gpui_kit::assets::IconName::ExternalLink)
-                                .label(t.update_open_download_btn)
+                                .icon(gpui_kit::assets::IconName::Download)
+                                .label(lang.format_upgrade_btn(&ver))
                                 .on_click(move |_, window, cx| {
-                                    TrafficDashboardView::open_github_url(
-                                        lang,
-                                        &download_url,
-                                        window,
-                                        cx,
-                                    );
+                                    let info = info.clone();
+                                    view_for_upgrade.update(cx, |v, cx| {
+                                        v.start_upgrade(info, window, cx);
+                                    });
                                 }),
                         )
                         .into_any_element(),
                 )
             }
-            UpdateCheckState::Failed(err_msg) => Some(
+            UpdateCheckState::Downloading {
+                downloaded, total, ..
+            } => {
+                let ratio = if total > 0 {
+                    (downloaded.min(total) as f32 / total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let size_text = if total > 0 {
+                    format!("{} / {}", format_bytes(downloaded), format_bytes(total))
+                } else {
+                    format_bytes(downloaded)
+                };
+                Some(
+                    v_flex()
+                        .w_full()
+                        .gap_1p5()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg)
+                                        .child(lang.format_upgrade_downloading(downloaded, total)),
+                                )
+                                .child(div().text_color(muted_fg).child(size_text)),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(track_bg)
+                                .overflow_hidden()
+                                .child(div().h_full().w(relative(ratio)).bg(accent)),
+                        )
+                        .into_any_element(),
+                )
+            }
+            UpdateCheckState::Verifying(_) => Some(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(t.update_verifying)
+                    .into_any_element(),
+            ),
+            UpdateCheckState::Installing(_) => Some(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(t.update_installing)
+                    .into_any_element(),
+            ),
+            UpdateCheckState::OpenedPackage { info, path } => Some(
                 v_flex()
-                    .gap_1()
+                    .w_full()
+                    .gap_0p5()
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(Tag::danger().outline().xsmall().child(t.update_error_title)),
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(
+                                lang.format_upgrade_opened_pkg(&info.version.to_string(), &path),
+                            ),
+                    )
+                    .into_any_element(),
+            ),
+            UpdateCheckState::Failed {
+                message,
+                retry_info,
+            } => {
+                let is_upgrade_err = retry_info.is_some();
+                let mut col = v_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(danger)
+                            .child(if is_upgrade_err {
+                                t.update_upgrade_failed_title
+                            } else {
+                                t.update_error_title
+                            }),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .line_height(px(16.))
+                            .line_height(px(17.))
                             .text_color(muted_fg)
-                            .child(err_msg),
-                    )
-                    .into_any_element(),
-            ),
+                            .child(message),
+                    );
+                if let Some(info) = retry_info {
+                    let view_for_retry = view.clone();
+                    let manual_url = info.html_url.clone();
+                    col = col.child(
+                        h_flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("guide-retry-upgrade")
+                                    .primary()
+                                    .xsmall()
+                                    .icon(IconName::RefreshCw)
+                                    .label(t.update_retry_upgrade_btn)
+                                    .on_click(move |_, window, cx| {
+                                        let info = info.clone();
+                                        view_for_retry.update(cx, |v, cx| {
+                                            v.start_upgrade(info, window, cx);
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("guide-manual-download")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(gpui_kit::assets::IconName::ExternalLink)
+                                    .label(t.update_manual_download_btn)
+                                    .on_click(move |_, window, cx| {
+                                        TrafficDashboardView::open_github_url(
+                                            lang,
+                                            &manual_url,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            ),
+                    );
+                }
+                Some(col.into_any_element())
+            }
         };
 
-        let mut s6_extra = v_flex().mt_1().gap_2();
+        let mut s4_extra = v_flex().pt_1().gap_2p5();
         if let Some(row) = status_row {
-            s6_extra = s6_extra.child(row);
+            s4_extra = s4_extra.child(row);
         }
-        s6_extra = s6_extra.child(
+        s4_extra = s4_extra.child(
             h_flex()
                 .flex_wrap()
                 .items_center()
@@ -263,21 +418,21 @@ pub(super) fn open_usage_guide(
                         .outline()
                         .xsmall()
                         .icon(IconName::RefreshCw)
-                        .loading(is_checking)
-                        .label(if is_checking {
+                        .loading(is_busy)
+                        .label(if is_busy {
                             t.update_checking
                         } else {
                             t.update_check_btn
                         })
                         .on_click(move |_, window, cx| {
-                            view_for_update.update(cx, |v, cx| {
+                            view_for_check.update(cx, |v, cx| {
                                 v.check_for_updates(window, cx);
                             });
                         }),
                 )
                 .child(
                     Button::new("guide-report-issue")
-                        .outline()
+                        .ghost()
                         .xsmall()
                         .icon(gpui_kit::assets::IconName::MessageSquare)
                         .label(t.feedback_issue_btn)
@@ -292,13 +447,13 @@ pub(super) fn open_usage_guide(
                 )
                 .child(
                     Button::new("guide-copy-diag")
-                        .outline()
+                        .ghost()
                         .xsmall()
                         .icon(IconName::Copy)
                         .label(t.feedback_copy_diag_btn)
                         .on_click(move |_, window, cx| {
                             let diag = updater::build_diagnostic_info(
-                                version,
+                                &version_for_diag,
                                 is_portable,
                                 diag_phase,
                             );
@@ -308,82 +463,49 @@ pub(super) fn open_usage_guide(
                                 cx,
                             );
                         }),
-                )
-                .child(
-                    Button::new("guide-open-releases")
-                        .ghost()
-                        .xsmall()
-                        .icon(gpui_kit::assets::IconName::ExternalLink)
-                        .label(t.update_open_releases_btn)
-                        .on_click(move |_, window, cx| {
-                            TrafficDashboardView::open_github_url(
-                                lang,
-                                updater::RELEASES_PAGE_URL,
-                                window,
-                                cx,
-                            );
-                        }),
                 ),
         );
 
-        sheet.size(px(460.)).title(title).child(
+        sheet.size(px(440.)).title(title).child(
             v_flex()
                 .w_full()
-                .gap_3()
+                .gap_4()
                 .pb_4()
-                .child(guide_section(
-                    card_bg,
+                .child(guide_block(
                     border,
                     fg,
                     muted_fg,
+                    true,
                     t.guide_s1_title,
                     t.guide_s1_body,
                     Some(s1_extra.into_any_element()),
                 ))
-                .child(guide_section(
-                    card_bg,
+                .child(guide_block(
                     border,
                     fg,
                     muted_fg,
+                    false,
                     t.guide_s2_title,
                     t.guide_s2_body,
                     Some(s2_extra.into_any_element()),
                 ))
-                .child(guide_section(
-                    card_bg,
+                .child(guide_block(
                     border,
                     fg,
                     muted_fg,
+                    false,
                     t.guide_s3_title,
                     t.guide_s3_body,
-                    None,
+                    Some(s3_extra.into_any_element()),
                 ))
-                .child(guide_section(
-                    card_bg,
+                .child(guide_block(
                     border,
                     fg,
                     muted_fg,
+                    false,
                     t.guide_s4_title,
                     t.guide_s4_body,
                     Some(s4_extra.into_any_element()),
-                ))
-                .child(guide_section(
-                    card_bg,
-                    border,
-                    fg,
-                    muted_fg,
-                    t.guide_s5_title,
-                    t.guide_s5_body,
-                    None,
-                ))
-                .child(guide_section(
-                    card_bg,
-                    border,
-                    fg,
-                    muted_fg,
-                    t.guide_s6_title,
-                    t.guide_s6_body,
-                    Some(s6_extra.into_any_element()),
                 )),
         )
     });

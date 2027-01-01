@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 use crate::collector::CollectorPhase;
 use crate::db::TimeRange;
+use crate::updater::UpdateCheckState;
 
 use super::TrafficDashboardView;
 
@@ -161,6 +162,58 @@ impl TrafficDashboardView {
                         .on_mouse_up(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
+                        .when_some(
+                            match &self.update_state {
+                                UpdateCheckState::UpdateAvailable(info) => Some(
+                                    Button::new("btn-title-upgrade")
+                                        .primary()
+                                        .small()
+                                        .icon(gpui_kit::assets::IconName::Download)
+                                        .label(
+                                            self.lang
+                                                .format_upgrade_short_btn(&info.version.to_string()),
+                                        )
+                                        .on_click({
+                                            let info = info.clone();
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.start_upgrade(info.clone(), window, cx);
+                                            })
+                                        })
+                                        .into_any_element(),
+                                ),
+                                UpdateCheckState::Downloading {
+                                    downloaded, total, ..
+                                } => Some(
+                                    Button::new("btn-title-upgrading")
+                                        .outline()
+                                        .small()
+                                        .loading(true)
+                                        .label(
+                                            self.lang
+                                                .format_upgrade_downloading(*downloaded, *total),
+                                        )
+                                        .into_any_element(),
+                                ),
+                                UpdateCheckState::Verifying(_) => Some(
+                                    Button::new("btn-title-verifying")
+                                        .outline()
+                                        .small()
+                                        .loading(true)
+                                        .label(t.update_verifying)
+                                        .into_any_element(),
+                                ),
+                                UpdateCheckState::Installing(_) => Some(
+                                    Button::new("btn-title-installing")
+                                        .outline()
+                                        .small()
+                                        .loading(true)
+                                        .label(t.update_installing)
+                                        .into_any_element(),
+                                ),
+                                _ => None,
+                            },
+                            |this, btn| this.child(btn),
+                        )
                         .child(
                             Button::new("btn-guide")
                                 .ghost()

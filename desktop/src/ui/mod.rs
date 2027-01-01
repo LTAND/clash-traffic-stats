@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -29,7 +30,9 @@ use crate::db::{today_local_date, DashboardQueryCache, DashboardSnapshot, TimeRa
 use crate::i18n::Lang;
 use crate::platform::ui_font_family;
 use crate::settings::{AppSettings, ThemePref, save_settings};
-use crate::updater::{self, UpdateCheckState, UpdateOutcome};
+use crate::updater::{
+    self, ReleaseInfo, UpdateCheckState, UpdateError, UpdateOutcome, UpgradeAction, UpgradeProgress,
+};
 
 pub use table_model::{SortKey, TableView, TrafficFilter};
 use table_model::{FlatRow, TableParams, apply_toggle_expand_all, build_prepared_table};
@@ -66,6 +69,7 @@ pub struct UiSessionState {
     pub chart_collapsed: bool,
     pub autostart_enabled: bool,
     pub update_state: UpdateCheckState,
+    pub auto_update_checked: bool,
 }
 
 impl UiSessionState {
@@ -84,6 +88,7 @@ impl UiSessionState {
             chart_collapsed: settings.chart_collapsed,
             autostart_enabled,
             update_state: UpdateCheckState::Idle,
+            auto_update_checked: false,
         }
     }
 
@@ -140,6 +145,18 @@ impl Drop for TrafficDashboardView {
     fn drop(&mut self) {
         if let Ok(c) = self.collector.lock() {
             c.unregister_ui_observer();
+        }
+        // Reset in-flight update states so reopening from the tray never leaves a stuck spinner.
+        if let Ok(mut s) = self.session.lock() {
+            match std::mem::take(&mut s.update_state) {
+                UpdateCheckState::Checking => s.update_state = UpdateCheckState::Idle,
+                UpdateCheckState::Downloading { info, .. }
+                | UpdateCheckState::Verifying(info)
+                | UpdateCheckState::Installing(info) => {
+                    s.update_state = UpdateCheckState::UpdateAvailable(info);
+                }
+                other => s.update_state = other,
+            }
         }
     }
 }
@@ -320,6 +337,10 @@ impl TrafficDashboardView {
             _signal_task: signal_task,
         };
         this.trigger_async_reload(cx);
+        if !initial.auto_update_checked {
+            this.sync_session(|s| s.auto_update_checked = true);
+            this.schedule_auto_update_check(window, cx);
+        }
         this
     }
 
@@ -530,18 +551,83 @@ impl TrafficDashboardView {
         }
     }
 
+    fn schedule_auto_update_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.check_for_updates_internal(true, window, cx);
+            });
+        });
+        self._update_task = Some(task);
+    }
+
+    pub fn push_update_available_notification(
+        &self,
+        info: &ReleaseInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang;
+        let t = lang.texts();
+        let cur_ver = updater::current_app_version();
+        let msg = lang.format_update_available_msg(&cur_ver, &info.version.to_string());
+        let title = t.update_available_title;
+        let btn_label = t.update_upgrade_now_btn;
+        let view = cx.entity();
+        let info_for_btn = info.clone();
+        window.push_notification(
+            Notification::info(msg)
+                .title(title)
+                .autohide(false)
+                .action(move |_, _window, cx| {
+                    let view = view.clone();
+                    let info = info_for_btn.clone();
+                    Button::new("notif-upgrade-now")
+                        .primary()
+                        .xsmall()
+                        .label(btn_label)
+                        .on_click(cx.listener(move |notif, _, window, cx| {
+                            let info = info.clone();
+                            view.update(cx, |v, cx| {
+                                v.start_upgrade(info, window, cx);
+                            });
+                            notif.dismiss(window, cx);
+                        }))
+                }),
+            cx,
+        );
+    }
+
     pub fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.update_state, UpdateCheckState::Checking) {
+        self.check_for_updates_internal(false, window, cx);
+    }
+
+    fn check_for_updates_internal(
+        &mut self,
+        silent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.update_state,
+            UpdateCheckState::Checking
+                | UpdateCheckState::Downloading { .. }
+                | UpdateCheckState::Verifying(_)
+                | UpdateCheckState::Installing(_)
+        ) {
             return;
         }
-        self.update_state = UpdateCheckState::Checking;
-        self.sync_session(|s| s.update_state = self.update_state.clone());
-        cx.notify();
+        if !silent {
+            self.update_state = UpdateCheckState::Checking;
+            self.sync_session(|s| s.update_state = self.update_state.clone());
+            cx.notify();
+        }
 
+        let cur_ver = updater::current_app_version();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { updater::check_latest_release(env!("CARGO_PKG_VERSION")) })
+                .spawn(async move { updater::check_latest_release(&cur_ver) })
                 .await;
 
             let _ = this.update_in(cx, |view, window, cx| {
@@ -549,45 +635,171 @@ impl TrafficDashboardView {
                 match result {
                     Ok(UpdateOutcome::UpToDate { latest, .. }) => {
                         view.update_state = UpdateCheckState::UpToDate { latest };
-                        let msg = view.lang.format_update_up_to_date(&latest.to_string());
-                        window.push_notification(Notification::success(msg), cx);
+                        if !silent {
+                            let msg = view.lang.format_update_up_to_date(&latest.to_string());
+                            window.push_notification(Notification::success(msg), cx);
+                        }
                     }
                     Ok(UpdateOutcome::UpdateAvailable(info)) => {
-                        let lang = view.lang;
-                        let download_url = info.html_url.clone();
-                        let latest_str = info.version.to_string();
-                        view.update_state = UpdateCheckState::UpdateAvailable(info);
-                        let msg =
-                            lang.format_update_available_msg(env!("CARGO_PKG_VERSION"), &latest_str);
-                        let title = lang.texts().update_available_title;
-                        let btn_label = lang.texts().update_open_download_btn;
-                        window.push_notification(
-                            Notification::info(msg).title(title).action(move |_, _window, cx| {
-                                let url = download_url.clone();
-                                Button::new("notif-open-release")
-                                    .primary()
-                                    .xsmall()
-                                    .label(btn_label)
-                                    .on_click(cx.listener(move |notif, _, window, cx| {
-                                        TrafficDashboardView::open_github_url(
-                                            lang, &url, window, cx,
-                                        );
-                                        notif.dismiss(window, cx);
-                                    }))
-                            }),
-                            cx,
-                        );
+                        view.update_state = UpdateCheckState::UpdateAvailable(info.clone());
+                        view.push_update_available_notification(&info, window, cx);
                     }
                     Err(err) => {
+                        if silent {
+                            // Keep startup checks completely quiet on transient offline errors.
+                            return;
+                        }
                         let msg = view.lang.format_update_error(&err);
                         let title = view.lang.texts().update_error_title;
-                        view.update_state = UpdateCheckState::Failed(msg.clone());
+                        view.update_state = UpdateCheckState::Failed {
+                            message: msg.clone(),
+                            retry_info: None,
+                        };
                         window.push_notification(Notification::error(msg).title(title), cx);
                     }
                 }
                 view.sync_session(|s| s.update_state = view.update_state.clone());
                 cx.notify();
             });
+        });
+        self._update_task = Some(task);
+    }
+
+    pub fn start_upgrade(
+        &mut self,
+        info: ReleaseInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            self.update_state,
+            UpdateCheckState::Downloading { .. }
+                | UpdateCheckState::Verifying(_)
+                | UpdateCheckState::Installing(_)
+        ) {
+            return;
+        }
+        self.update_state = UpdateCheckState::Downloading {
+            info: info.clone(),
+            downloaded: 0,
+            total: 0,
+        };
+        self.sync_session(|s| s.update_state = self.update_state.clone());
+        cx.notify();
+
+        enum UpgradeEvent {
+            Progress(UpgradeProgress),
+            Done(Result<UpgradeAction, UpdateError>),
+        }
+
+        let (tx, rx) = async_channel::unbounded::<UpgradeEvent>();
+        let info_bg = info.clone();
+        let is_portable = self.is_portable;
+        let cur_ver = updater::current_app_version();
+        cx.background_executor()
+            .spawn(async move {
+                let res = updater::download_and_apply_upgrade(
+                    &info_bg,
+                    &cur_ver,
+                    is_portable,
+                    |prog| {
+                        let _ = tx.try_send(UpgradeEvent::Progress(prog));
+                    },
+                );
+                let _ = tx.try_send(UpgradeEvent::Done(res));
+            })
+            .detach();
+
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(evt) = rx.recv().await {
+                let keep_going = this.update_in(cx, |view, window, cx| match evt {
+                    UpgradeEvent::Progress(UpgradeProgress::Downloading { downloaded, total }) => {
+                        view.update_state = UpdateCheckState::Downloading {
+                            info: info.clone(),
+                            downloaded,
+                            total,
+                        };
+                        view.sync_session(|s| s.update_state = view.update_state.clone());
+                        cx.notify();
+                        window.refresh();
+                        true
+                    }
+                    UpgradeEvent::Progress(UpgradeProgress::Verifying) => {
+                        view.update_state = UpdateCheckState::Verifying(info.clone());
+                        view.sync_session(|s| s.update_state = view.update_state.clone());
+                        cx.notify();
+                        window.refresh();
+                        true
+                    }
+                    UpgradeEvent::Progress(UpgradeProgress::Installing) => {
+                        view.update_state = UpdateCheckState::Installing(info.clone());
+                        view.sync_session(|s| s.update_state = view.update_state.clone());
+                        cx.notify();
+                        window.refresh();
+                        true
+                    }
+                    UpgradeEvent::Done(Ok(UpgradeAction::QuitApp)) => {
+                        view._update_task = None;
+                        let _ = view.cmd_tx.try_send(AppCommand::Quit);
+                        false
+                    }
+                    UpgradeEvent::Done(Ok(UpgradeAction::OpenedPackage(path))) => {
+                        view._update_task = None;
+                        let display = path.display().to_string();
+                        let ver = info.version.to_string();
+                        view.update_state = UpdateCheckState::OpenedPackage {
+                            info: info.clone(),
+                            path: display.clone(),
+                        };
+                        view.sync_session(|s| s.update_state = view.update_state.clone());
+                        let msg = view.lang.format_upgrade_opened_pkg(&ver, &display);
+                        window.push_notification(
+                            Notification::success(msg).title(view.lang.texts().update_upgrading_title),
+                            cx,
+                        );
+                        cx.notify();
+                        false
+                    }
+                    UpgradeEvent::Done(Err(err)) => {
+                        view._update_task = None;
+                        let lang = view.lang;
+                        let t = lang.texts();
+                        let msg = lang.format_update_error(&err);
+                        let fallback_url = info.html_url.clone();
+                        let manual_label = t.update_manual_download_btn;
+                        view.update_state = UpdateCheckState::Failed {
+                            message: msg.clone(),
+                            retry_info: Some(info.clone()),
+                        };
+                        view.sync_session(|s| s.update_state = view.update_state.clone());
+                        window.push_notification(
+                            Notification::error(msg)
+                                .title(t.update_upgrade_failed_title)
+                                .autohide(false)
+                                .action(move |_, _window, cx| {
+                                    let url = fallback_url.clone();
+                                    Button::new("notif-manual-download")
+                                        .outline()
+                                        .xsmall()
+                                        .label(manual_label)
+                                        .on_click(cx.listener(move |notif, _, window, cx| {
+                                            TrafficDashboardView::open_github_url(
+                                                lang, &url, window, cx,
+                                            );
+                                            notif.dismiss(window, cx);
+                                        }))
+                                }),
+                            cx,
+                        );
+                        cx.notify();
+                        false
+                    }
+                });
+                match keep_going {
+                    Ok(true) => continue,
+                    _ => break,
+                }
+            }
         });
         self._update_task = Some(task);
     }

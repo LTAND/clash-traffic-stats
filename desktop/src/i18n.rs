@@ -283,8 +283,45 @@ impl Lang {
 
     pub fn format_update_available_msg(self, current: &str, latest: &str) -> String {
         match self {
-            Lang::Zh => format!("发现新版本 v{latest}（当前 v{current}），点击打开 GitHub 下载页。"),
-            Lang::En => format!("Version v{latest} is available (current v{current}). Open GitHub Releases to download."),
+            Lang::Zh => format!("发现新版本 v{latest}（当前 v{current}），点击立即下载并升级。"),
+            Lang::En => format!("Version v{latest} is available (current v{current}). Click to download and upgrade."),
+        }
+    }
+
+    pub fn format_upgrade_btn(self, version: &str) -> String {
+        match self {
+            Lang::Zh => format!("立即升级 v{version}"),
+            Lang::En => format!("Upgrade v{version}"),
+        }
+    }
+
+    pub fn format_upgrade_short_btn(self, version: &str) -> String {
+        match self {
+            Lang::Zh => format!("升级 v{version}"),
+            Lang::En => format!("Upgrade v{version}"),
+        }
+    }
+
+    pub fn format_upgrade_downloading(self, downloaded: u64, total: u64) -> String {
+        if total > 0 {
+            let pct = ((downloaded.min(total) as f64 / total as f64) * 100.0).round() as u32;
+            match self {
+                Lang::Zh => format!("下载中 {pct}%"),
+                Lang::En => format!("Downloading {pct}%"),
+            }
+        } else {
+            let size = crate::ui::format::format_bytes(downloaded);
+            match self {
+                Lang::Zh => format!("下载中 {size}"),
+                Lang::En => format!("Downloading {size}"),
+            }
+        }
+    }
+
+    pub fn format_upgrade_opened_pkg(self, version: &str, path: &str) -> String {
+        match self {
+            Lang::Zh => format!("已校验并打开 v{version} 安装包：{path}"),
+            Lang::En => format!("Verified and opened v{version} package: {path}"),
         }
     }
 
@@ -309,6 +346,20 @@ impl Lang {
             (Lang::En, UpdateError::InvalidRelease(tag)) => format!("Ignored draft or prerelease tag: {tag}"),
             (Lang::Zh, UpdateError::DisallowedUrl(url)) => format!("非受信任的仓库链接: {url}"),
             (Lang::En, UpdateError::DisallowedUrl(url)) => format!("Untrusted repository URL: {url}"),
+            (Lang::Zh, UpdateError::AssetNotFound(name)) => format!("Release 中未找到对应安装包: {name}"),
+            (Lang::En, UpdateError::AssetNotFound(name)) => format!("Matching release asset not found: {name}"),
+            (Lang::Zh, UpdateError::ChecksumMissing(name)) => format!("缺少 SHA-256 校验记录: {name}"),
+            (Lang::En, UpdateError::ChecksumMissing(name)) => format!("Missing SHA-256 checksum entry: {name}"),
+            (Lang::Zh, UpdateError::ChecksumMismatch) => "安装包 SHA-256 校验失败，已中止并删除临时文件".to_string(),
+            (Lang::En, UpdateError::ChecksumMismatch) => "SHA-256 checksum mismatch; aborted and deleted temp file".to_string(),
+            (Lang::Zh, UpdateError::RedirectLimitExceeded) => "下载重定向次数超出安全上限".to_string(),
+            (Lang::En, UpdateError::RedirectLimitExceeded) => "Too many redirects while downloading update".to_string(),
+            (Lang::Zh, UpdateError::Io(detail)) => format!("读写升级文件失败: {detail}"),
+            (Lang::En, UpdateError::Io(detail)) => format!("Failed to read/write update file: {detail}"),
+            (Lang::Zh, UpdateError::LaunchFailed(detail)) => format!("启动升级程序失败: {detail}"),
+            (Lang::En, UpdateError::LaunchFailed(detail)) => format!("Failed to launch updater: {detail}"),
+            (Lang::Zh, UpdateError::UnsupportedPlatform) => "当前平台暂不支持自动升级，请手动下载".to_string(),
+            (Lang::En, UpdateError::UnsupportedPlatform) => "In-app upgrade is not supported on this platform; download manually".to_string(),
         }
     }
 }
@@ -386,6 +437,7 @@ pub struct UiTexts {
     pub tray_quit: &'static str,
 
     pub guide_title: &'static str,
+    pub guide_mode_label: &'static str,
     pub guide_mode_portable: &'static str,
     pub guide_mode_installed: &'static str,
     pub guide_s1_title: &'static str,
@@ -398,15 +450,16 @@ pub struct UiTexts {
     pub guide_s4_title: &'static str,
     pub guide_s4_body: &'static str,
     pub guide_copy_db_path: &'static str,
-    pub guide_s5_title: &'static str,
-    pub guide_s5_body: &'static str,
-    pub guide_s6_title: &'static str,
-    pub guide_s6_body: &'static str,
     pub update_check_btn: &'static str,
     pub update_checking: &'static str,
-    pub update_open_download_btn: &'static str,
-    pub update_open_releases_btn: &'static str,
+    pub update_upgrade_now_btn: &'static str,
+    pub update_retry_upgrade_btn: &'static str,
+    pub update_manual_download_btn: &'static str,
+    pub update_verifying: &'static str,
+    pub update_installing: &'static str,
     pub update_available_title: &'static str,
+    pub update_upgrading_title: &'static str,
+    pub update_upgrade_failed_title: &'static str,
     pub update_error_title: &'static str,
     pub feedback_issue_btn: &'static str,
     pub feedback_copy_diag_btn: &'static str,
@@ -434,7 +487,7 @@ static ZH_TEXTS: UiTexts = UiTexts {
     status_auth_failed: "鉴权失败 (401/403)",
     status_db_error: "数据库异常",
     guide_btn: "指南",
-    guide_tooltip: "打开使用指南、检查更新与问题反馈",
+    guide_tooltip: "打开使用指南、版本升级与问题反馈",
     lang_btn: "EN",
     lang_tooltip: "Switch to English",
     autostart_label: "自启",
@@ -501,27 +554,29 @@ static ZH_TEXTS: UiTexts = UiTexts {
     tray_quit: "退出",
 
     guide_title: "使用指南",
+    guide_mode_label: "运行模式",
     guide_mode_portable: "便携模式 (.portable)",
     guide_mode_installed: GUIDE_MODE_INSTALLED_ZH,
-    guide_s1_title: "1. 快速开始与 Clash Verge 连接",
-    guide_s1_body: "本客户端会自动读取 Clash Verge 的外部控制地址与密钥（默认 127.0.0.1:9097），无需额外安装 Python。若右上角状态提示“等待 API”，请在 Clash Verge → 设置 → 外部控制 中开启并保存。",
-    guide_s1_controller_label: "当前探测地址",
-    guide_s2_title: "2. 图例颜色与常用操作",
-    guide_s2_body: "蓝色代表消耗机场套餐的代理流量，绿色代表免流直连流量。点击应用行可展开/收起域名明细；使用「全部展开 / 全部收起」可一键切换；点击表头列可按名称、代理、直连或总流量升降序排列。",
-    guide_s3_title: "3. 一键生成 Clash 分流规则",
-    guide_s3_body: "发现国内软件误走代理或异常偷连域名时，点击行右侧「直连规则 / 直连 / 拦截」即可复制标准 Clash 规则（PROCESS-NAME / DOMAIN / IP-CIDR），粘贴到 Clash Verge 全局扩展脚本或覆写规则中即可生效。",
-    guide_s4_title: "4. 托盘常驻、自启与数据存储",
-    guide_s4_body: "点击窗口关闭按钮会隐藏至系统托盘继续后台低功耗采集；如需彻底退出，请在托盘图标右键菜单点击「退出」。数据库与语言设置默认存放在下方目录，升级安装不会覆盖历史数据。",
-    guide_copy_db_path: "复制数据库路径",
-    guide_s5_title: "5. 本地隐私与安全边界",
-    guide_s5_body: "所有流量统计均存储在本地 SQLite WAL 数据库中，零后台遥测；采集器强制仅允许访问本机回环地址（127.0.0.1 / localhost / ::1），并主动跳过 REJECT 拦截连接。仅当你手动点击「检查更新」时才会请求 GitHub Releases API。",
-    guide_s6_title: "6. 检查更新与问题反馈",
-    guide_s6_body: "仅在你手动点击时查询 GitHub Releases 最新版本，不会后台联网，也不会自动下载或静默覆盖程序；遇到问题可前往 GitHub 提交反馈并附带脱敏诊断信息。",
+    guide_s1_title: "连接与采集",
+    guide_s1_body: "自动读取 Clash Verge 外部控制地址与密钥（默认 127.0.0.1:9097），仅限本机回环并跳过 REJECT 拦截连接。若顶部显示“等待 API”，请在 Clash Verge → 设置 → 外部控制中开启。",
+    guide_s1_controller_label: "当前地址",
+    guide_s2_title: "界面与分流规则",
+    guide_s2_body: "蓝色为消耗套餐的代理流量，绿色为直连流量。点击应用行展开域名明细，点击表头排序；右侧按钮可复制 PROCESS-NAME / DOMAIN / IP-CIDR 规则粘贴到 Clash Verge 覆写中生效。",
+    guide_s3_title: "托盘与本地数据",
+    guide_s3_body: "关闭窗口会最小化到系统托盘继续采集，右键托盘图标可彻底退出。流量数据仅存在本地 SQLite（traffic.db），不上传云端，升级不会覆盖历史记录。",
+    guide_copy_db_path: "复制路径",
+    guide_s4_title: "版本升级与反馈",
+    guide_s4_body: "启动时自动检查 GitHub Releases；点击「立即升级」将下载对应安装包、核对 SHA256SUMS.txt 校验值并直接启动升级。",
     update_check_btn: "检查更新",
     update_checking: "正在检查更新...",
-    update_open_download_btn: "打开下载页",
-    update_open_releases_btn: "全部版本",
+    update_upgrade_now_btn: "立即升级",
+    update_retry_upgrade_btn: "重试升级",
+    update_manual_download_btn: "手动下载",
+    update_verifying: "正在校验 SHA-256...",
+    update_installing: "正在启动升级...",
     update_available_title: "发现新版本",
+    update_upgrading_title: "版本升级",
+    update_upgrade_failed_title: "升级失败",
     update_error_title: "检查更新失败",
     feedback_issue_btn: "反馈问题",
     feedback_copy_diag_btn: "复制诊断信息",
@@ -535,7 +590,7 @@ static EN_TEXTS: UiTexts = UiTexts {
     status_auth_failed: "Auth failed (401/403)",
     status_db_error: "Database error",
     guide_btn: "Guide",
-    guide_tooltip: "Usage Guide, Updates & Feedback",
+    guide_tooltip: "Usage Guide, Upgrades & Feedback",
     lang_btn: "中文",
     lang_tooltip: "切换为中文",
     autostart_label: "Autostart",
@@ -602,27 +657,29 @@ static EN_TEXTS: UiTexts = UiTexts {
     tray_quit: "Quit",
 
     guide_title: "Usage Guide",
+    guide_mode_label: "Mode",
     guide_mode_portable: "Portable (.portable)",
     guide_mode_installed: GUIDE_MODE_INSTALLED_EN,
-    guide_s1_title: "1. Quick Start & Clash Verge Setup",
-    guide_s1_body: "This desktop client auto-reads Clash Verge's external controller and secret (default 127.0.0.1:9097) with no Python required. If status shows Waiting API, enable External Controller in Clash Verge → Settings and save.",
-    guide_s1_controller_label: "Detected controller",
-    guide_s2_title: "2. Color Legend & Interactions",
-    guide_s2_body: "Blue represents Proxy traffic (uses your proxy plan); Green represents Direct traffic (bypasses proxy). Click any app row to toggle domain details, use Expand All / Collapse All for bulk toggling, and click column headers to sort.",
-    guide_s3_title: "3. One-Click Clash Routing Rules",
-    guide_s3_body: "When an app or domain is routed incorrectly, click Direct Rule / Direct / Reject on the right to copy standard Clash rules (PROCESS-NAME / DOMAIN / IP-CIDR) and paste them into Clash Verge overrides or scripts.",
-    guide_s4_title: "4. System Tray, Autostart & Storage",
-    guide_s4_body: "Closing the window keeps the lightweight collector running in the system tray. Right-click the tray icon and choose Quit to exit fully. Upgrading never overwrites your database or language settings below.",
-    guide_copy_db_path: "Copy DB Path",
-    guide_s5_title: "5. Local Privacy & Security",
-    guide_s5_body: "All data stays inside a local SQLite WAL database with zero background telemetry. The collector strictly enforces loopback-only endpoints (127.0.0.1 / localhost / ::1) and skips REJECT connections. Network access only occurs when you manually click Check Updates.",
-    guide_s6_title: "6. Updates & Feedback",
-    guide_s6_body: "Checks GitHub Releases only when clicked—no background network requests and no silent downloads. Report bugs on GitHub with sanitized diagnostic info.",
+    guide_s1_title: "Connection",
+    guide_s1_body: "Reads Clash Verge's external controller and secret automatically (default 127.0.0.1:9097). Loopback-only; REJECT connections are skipped. If status shows Waiting API, enable External Controller in Clash Verge → Settings.",
+    guide_s1_controller_label: "Controller",
+    guide_s2_title: "Traffic & Rules",
+    guide_s2_body: "Blue is proxy traffic (plan quota); green is direct traffic. Click an app row to inspect domains, click headers to sort, and use row buttons to copy PROCESS-NAME / DOMAIN / IP-CIDR rules into Clash Verge overrides.",
+    guide_s3_title: "Tray & Local Data",
+    guide_s3_body: "Closing the window minimizes to the system tray; right-click the tray icon to quit completely. Traffic history stays in local SQLite (traffic.db) with no cloud upload and survives upgrades.",
+    guide_copy_db_path: "Copy Path",
+    guide_s4_title: "Updates & Feedback",
+    guide_s4_body: "Checks GitHub Releases on startup and on demand. Upgrade Now downloads the matching package, verifies its SHA-256 against SHA256SUMS.txt, and launches the upgrade directly.",
     update_check_btn: "Check Updates",
     update_checking: "Checking for updates...",
-    update_open_download_btn: "Open Download Page",
-    update_open_releases_btn: "Releases",
+    update_upgrade_now_btn: "Upgrade Now",
+    update_retry_upgrade_btn: "Retry Upgrade",
+    update_manual_download_btn: "Manual Download",
+    update_verifying: "Verifying SHA-256...",
+    update_installing: "Starting upgrade...",
     update_available_title: "Update Available",
+    update_upgrading_title: "Upgrade",
+    update_upgrade_failed_title: "Upgrade Failed",
     update_error_title: "Update Check Failed",
     feedback_issue_btn: "Report Issue",
     feedback_copy_diag_btn: "Copy Diagnostics",
@@ -664,13 +721,19 @@ mod tests {
         let en = Lang::En.texts();
         for (z, e) in [
             (zh.guide_tooltip, en.guide_tooltip),
-            (zh.guide_s6_title, en.guide_s6_title),
-            (zh.guide_s6_body, en.guide_s6_body),
+            (zh.guide_mode_label, en.guide_mode_label),
+            (zh.guide_s4_title, en.guide_s4_title),
+            (zh.guide_s4_body, en.guide_s4_body),
             (zh.update_check_btn, en.update_check_btn),
             (zh.update_checking, en.update_checking),
-            (zh.update_open_download_btn, en.update_open_download_btn),
-            (zh.update_open_releases_btn, en.update_open_releases_btn),
+            (zh.update_upgrade_now_btn, en.update_upgrade_now_btn),
+            (zh.update_retry_upgrade_btn, en.update_retry_upgrade_btn),
+            (zh.update_manual_download_btn, en.update_manual_download_btn),
+            (zh.update_verifying, en.update_verifying),
+            (zh.update_installing, en.update_installing),
             (zh.update_available_title, en.update_available_title),
+            (zh.update_upgrading_title, en.update_upgrading_title),
+            (zh.update_upgrade_failed_title, en.update_upgrade_failed_title),
             (zh.update_error_title, en.update_error_title),
             (zh.feedback_issue_btn, en.feedback_issue_btn),
             (zh.feedback_copy_diag_btn, en.feedback_copy_diag_btn),
@@ -693,6 +756,13 @@ mod tests {
             UpdateError::InvalidVersion("bad".into()),
             UpdateError::InvalidRelease("v0.2.0-beta.1".into()),
             UpdateError::DisallowedUrl("https://evil.com".into()),
+            UpdateError::AssetNotFound("pkg.exe".into()),
+            UpdateError::ChecksumMissing("SHA256SUMS.txt".into()),
+            UpdateError::ChecksumMismatch,
+            UpdateError::RedirectLimitExceeded,
+            UpdateError::Io("disk full".into()),
+            UpdateError::LaunchFailed("perm".into()),
+            UpdateError::UnsupportedPlatform,
         ] {
             let z = Lang::Zh.format_update_error(&err);
             let e = Lang::En.format_update_error(&err);
@@ -712,6 +782,26 @@ mod tests {
         assert_ne!(
             Lang::Zh.format_update_available_msg("0.1.0", "0.2.0"),
             Lang::En.format_update_available_msg("0.1.0", "0.2.0")
+        );
+        assert_ne!(
+            Lang::Zh.format_upgrade_btn("0.2.0"),
+            Lang::En.format_upgrade_btn("0.2.0")
+        );
+        assert_ne!(
+            Lang::Zh.format_upgrade_short_btn("0.2.0"),
+            Lang::En.format_upgrade_short_btn("0.2.0")
+        );
+        assert_ne!(
+            Lang::Zh.format_upgrade_downloading(50, 100),
+            Lang::En.format_upgrade_downloading(50, 100)
+        );
+        assert_ne!(
+            Lang::Zh.format_upgrade_downloading(2048, 0),
+            Lang::En.format_upgrade_downloading(2048, 0)
+        );
+        assert_ne!(
+            Lang::Zh.format_upgrade_opened_pkg("0.2.0", "pkg.dmg"),
+            Lang::En.format_upgrade_opened_pkg("0.2.0", "pkg.dmg")
         );
     }
 
