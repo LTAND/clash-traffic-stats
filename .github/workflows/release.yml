@@ -73,8 +73,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $LASTEXITCODE = 0
           & ./scripts/release.ps1 -Check
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $cargo = Get-Content -Raw -Encoding UTF8 "desktop/Cargo.toml"
           $m = [regex]::Match($cargo, '(?ms)^\[package\]\s*$.*?^\s*version\s*=\s*"([^"]+)"')
@@ -117,12 +118,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $LASTEXITCODE = 0
           $extra = @{ RequireInstaller = $true }
           if ("${{ inputs.run_tests }}" -ne "true") {
             $extra["SkipTests"] = $true
           }
           & ./desktop/scripts/package_windows.ps1 @extra
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v6
@@ -239,11 +241,12 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           set -euo pipefail
-          rm -f release-assets/SHA256SUMS.txt
+          rm -f release-assets/SHA256SUMS.txt SHA256SUMS.txt
           (
             cd release-assets
-            LC_ALL=C ls -1 | sort | xargs sha256sum > SHA256SUMS.txt
+            LC_ALL=C ls -1 | sort | xargs sha256sum > ../SHA256SUMS.txt
           )
+          mv SHA256SUMS.txt release-assets/SHA256SUMS.txt
           cat release-assets/SHA256SUMS.txt
 
           python3 - <<'PY'
