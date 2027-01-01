@@ -1,5 +1,5 @@
 name: Setup Windows Rust Build Environment
-description: Prepare Windows runner with Rust >= 1.85, lld-link, rust-cache, and optional GPUI DXBC shader precompilation.
+description: Prepare Windows runner with Defender exclusions, Rust >= 1.85, lld-link, rust-cache, and GPUI DXBC shader cache.
 
 inputs:
   need-clippy:
@@ -12,16 +12,30 @@ inputs:
   compile-shaders:
     description: "Precompile GPUI DXBC shaders when cache misses"
     required: false
-    default: "false"
+    default: "true"
 
 runs:
   using: composite
   steps:
-    - name: Prepare Windows toolchain and fast linker
+    - name: Prepare Windows toolchain, Defender exclusions & lld-link
       shell: pwsh
       run: |
+        $ErrorActionPreference = "Stop"
+        $ProgressPreference = "SilentlyContinue"
+
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+        $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+        $excludePaths = @(
+          "${{ github.workspace }}",
+          $cargoHome,
+          $rustupHome,
+          $env:RUNNER_TEMP,
+          $env:TEMP
+        ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+
         try {
-          Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo" -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionPath $excludePaths -ErrorAction SilentlyContinue
+          Add-MpPreference -ExclusionProcess "rustc.exe", "cargo.exe", "lld-link.exe", "cl.exe", "rc.exe", "makensis.exe" -ErrorAction SilentlyContinue
         } catch {
           Write-Host "Skipping Defender exclusion: $_"
         }
@@ -76,7 +90,7 @@ runs:
       uses: Swatinem/rust-cache@v2
       with:
         workspaces: "desktop -> target"
-        cache-on-failure: false
+        cache-on-failure: true
         shared-key: ${{ inputs.cache-key }}
 
     # Placed AFTER Swatinem/rust-cache so GitHub Actions saves shaders (reverse post order)
@@ -91,6 +105,7 @@ runs:
       if: inputs.compile-shaders == 'true'
       shell: pwsh
       run: |
+        $ErrorActionPreference = "Stop"
         $shaderDir = "desktop/target/gpui-shaders"
         $csoCount = 0
         if (Test-Path $shaderDir) {

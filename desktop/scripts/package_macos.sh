@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DESKTOP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$DESKTOP_DIR/.." && pwd)"
 
-TARGET=""
+TARGET="aarch64-apple-darwin"
 SKIP_TESTS=0
 OUT_DIR="dist-artifacts"
 
@@ -30,29 +30,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-HOST_ARCH="$(uname -m)"
-if [[ -z "$TARGET" ]]; then
-  if [[ "$HOST_ARCH" == "arm64" ]]; then
-    TARGET="aarch64-apple-darwin"
-  else
-    TARGET="x86_64-apple-darwin"
-  fi
+if [[ "$TARGET" != "aarch64-apple-darwin" ]]; then
+  echo "Unsupported macOS target: $TARGET (only Apple Silicon aarch64-apple-darwin is supported)" >&2
+  exit 1
 fi
 
-case "$TARGET" in
-  aarch64-apple-darwin)
-    ARCH_LABEL="arm64"
-    HOST_MATCHES=$([[ "$HOST_ARCH" == "arm64" ]] && echo 1 || echo 0)
-    ;;
-  x86_64-apple-darwin)
-    ARCH_LABEL="x64"
-    HOST_MATCHES=$([[ "$HOST_ARCH" == "x86_64" ]] && echo 1 || echo 0)
-    ;;
-  *)
-    echo "Unsupported macOS target: $TARGET" >&2
-    exit 1
-    ;;
-esac
+ARCH_LABEL="arm64"
+HOST_ARCH="$(uname -m)"
+HOST_MATCHES=$([[ "$HOST_ARCH" == "arm64" ]] && echo 1 || echo 0)
 
 VERSION="$(python3 -c '
 import re, pathlib
@@ -72,13 +57,19 @@ mkdir -p "$ARTIFACT_DIR"
 echo "=== Packaging Clash Traffic Stats v$VERSION (macOS $ARCH_LABEL / $TARGET) ==="
 
 pushd "$DESKTOP_DIR" >/dev/null
-cargo build --release --target "$TARGET"
-if [[ "$SKIP_TESTS" -eq 0 && "$HOST_MATCHES" -eq 1 ]]; then
-  cargo test --release --target "$TARGET"
+if [[ "$HOST_MATCHES" -eq 1 ]]; then
+  # Build natively without --target so Cargo shares dual-use proc-macro/build-script dependencies.
+  cargo build --release --locked
+  if [[ "$SKIP_TESTS" -eq 0 ]]; then
+    cargo test --release --locked --bins
+  fi
+  BIN_PATH="$DESKTOP_DIR/target/release/clash-traffic-stats-desktop"
+else
+  cargo build --release --locked --target "$TARGET"
+  BIN_PATH="$DESKTOP_DIR/target/$TARGET/release/clash-traffic-stats-desktop"
 fi
 popd >/dev/null
 
-BIN_PATH="$DESKTOP_DIR/target/$TARGET/release/clash-traffic-stats-desktop"
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "Missing built binary: $BIN_PATH" >&2
   exit 1
@@ -130,7 +121,7 @@ fi
 
 (
   cd "$ARTIFACT_DIR"
-  shasum -a 256 *.dmg > SHA256SUMS.txt
+  shasum -a 256 "$DMG_NAME" > SHA256SUMS.txt
 )
 
 echo "=== Done: $DMG_PATH ($DMG_BYTES bytes) ==="

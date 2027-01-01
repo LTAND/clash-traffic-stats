@@ -13,7 +13,7 @@
   <a href="https://github.com/LTAND/clash-traffic-stats/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="https://github.com/LTAND/clash-traffic-stats/releases/latest"><img src="https://img.shields.io/github/v/release/LTAND/clash-traffic-stats?include_prereleases&amp;label=release" alt="Latest Release" /></a>
   <a href="https://github.com/LTAND/clash-traffic-stats/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Windows%20%7C%20macOS%20%7C%20Linux-2563EB.svg" alt="CI Platforms" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64%2Fx64%20%7C%20Linux%20x64-059669.svg" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64%20%7C%20Linux%20x64-059669.svg" alt="Platforms" />
 </p>
 
 <p align="center">
@@ -64,7 +64,6 @@ Download the latest binaries from **[GitHub Releases](https://github.com/LTAND/c
 | Windows x64 | `ClashTrafficStats-vX.Y.Z-windows-x64-setup.exe` | Standard per-user install (bilingual NSIS wizard) | `%LOCALAPPDATA%\ClashTrafficStats\` |
 | Windows x64 | `ClashTrafficStats-vX.Y.Z-windows-x64-portable.zip` | True portable ZIP (`.portable` marker) | `./traffic.db` & `./settings.json` beside exe |
 | macOS Apple Silicon | `ClashTrafficStats-vX.Y.Z-macos-arm64.dmg` | M1/M2/M3/M4 drag-to-Applications DMG | `~/Library/Application Support/ClashTrafficStats/` |
-| macOS Intel | `ClashTrafficStats-vX.Y.Z-macos-x64.dmg` | Intel Mac drag-to-Applications DMG | `~/Library/Application Support/ClashTrafficStats/` |
 | Linux x64 | `ClashTrafficStats-vX.Y.Z-linux-x64.deb` | Ubuntu 22.04+ / Debian 12+ / Mint / Deepin | `~/.local/share/ClashTrafficStats/` |
 | Linux x64 | `ClashTrafficStats-vX.Y.Z-linux-x64-portable.tar.gz` | All distros portable tarball (`.portable` marker) | `./traffic.db` & `./settings.json` in folder |
 
@@ -106,9 +105,7 @@ cargo test --manifest-path desktop\Cargo.toml
 
 ### macOS
 ```bash
-bash desktop/scripts/package_macos.sh --target aarch64-apple-darwin
-# Or Intel:
-bash desktop/scripts/package_macos.sh --target x86_64-apple-darwin
+bash desktop/scripts/package_macos.sh
 ```
 
 ### Linux (Ubuntu 22.04+)

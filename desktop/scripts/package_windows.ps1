@@ -13,6 +13,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 
 $desktopDir = Split-Path $PSScriptRoot -Parent
 $repoRoot = Split-Path $desktopDir -Parent
@@ -83,13 +84,13 @@ if (Test-Path $shaderDir) {
 Push-Location $desktopDir
 try {
     Write-Host "Building release binary..."
-    cargo build --release --color never
+    cargo build --release --locked --color never
     if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
 
     # 4. Run tests unless skipped
     if (-not $SkipTests) {
         Write-Host "Running release unit tests..."
-        cargo test --release --color never
+        cargo test --release --locked --bins --color never
         if ($LASTEXITCODE -ne 0) { throw "cargo test --release failed" }
     }
 } finally {

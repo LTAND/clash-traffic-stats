@@ -43,9 +43,9 @@ mkdir -p "$ARTIFACT_DIR"
 echo "=== Packaging Clash Traffic Stats v$VERSION (Linux x64) ==="
 
 pushd "$DESKTOP_DIR" >/dev/null
-cargo build --release
+cargo build --release --locked
 if [[ "$SKIP_TESTS" -eq 0 ]]; then
-  cargo test --release
+  cargo test --release --locked --bins
 fi
 popd >/dev/null
 

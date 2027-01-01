@@ -1,0 +1,98 @@
+name: Setup Linux Rust Build Environment
+description: Prepare Ubuntu runner with scoped fast apt deps, clang + lld fast linker, Rust >= 1.85, and rust-cache.
+
+inputs:
+  need-clippy:
+    description: "Ensure cargo clippy is installed"
+    required: false
+    default: "false"
+  cache-key:
+    description: "Shared key for Swatinem/rust-cache"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux GUI/DBus deps & configure lld fast linker
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        REQ_PKGS=(
+          pkg-config
+          libx11-dev
+          libxcb1-dev
+          libxkbcommon-dev
+          libxkbcommon-x11-dev
+          libwayland-dev
+          libvulkan-dev
+          libdbus-1-dev
+        )
+        if ! command -v clang >/dev/null 2>&1; then
+          REQ_PKGS+=(clang)
+        fi
+        if ! command -v ld.lld >/dev/null 2>&1; then
+          REQ_PKGS+=(lld)
+        fi
+
+        MISSING=()
+        for pkg in "${REQ_PKGS[@]}"; do
+          if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+            MISSING+=("$pkg")
+          fi
+        done
+
+        if (( ${#MISSING[@]} > 0 )); then
+          # Refresh only official Ubuntu main/universe archive lists first (skips ~20 slow 3rd-party PPAs);
+          # fall back to full apt-get update automatically if needed.
+          sudo apt-get update -qq \
+            -o Dir::Etc::sourcelist="sources.list" \
+            -o Dir::Etc::sourceparts="-" \
+            -o APT::Get::List-Cleanup="0" \
+            -o Acquire::Retries=3 || sudo apt-get update -qq -o Acquire::Retries=3
+
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${MISSING[@]}" || {
+            sudo apt-get update -qq -o Acquire::Retries=3
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${MISSING[@]}"
+          }
+        fi
+
+        if command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
+          echo "Using fast linker: clang + ld.lld"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+        fi
+
+    - name: Ensure Rust >= 1.85 toolchain
+      shell: bash
+      run: |
+        set -euo pipefail
+        NEED_CLIPPY="${{ inputs.need-clippy }}"
+        NEED_INSTALL=1
+        if command -v rustc >/dev/null 2>&1; then
+          VER="$(rustc --version | awk '{print $2}')"
+          MAJ="${VER%%.*}"
+          REST="${VER#*.}"
+          MIN="${REST%%.*}"
+          if [[ "$MAJ" =~ ^[0-9]+$ && "$MIN" =~ ^[0-9]+$ ]] && (( MAJ > 1 || (MAJ == 1 && MIN >= 85) )); then
+            if [[ "$NEED_CLIPPY" != "true" ]] || cargo clippy --version >/dev/null 2>&1; then
+              NEED_INSTALL=0
+            fi
+          fi
+        fi
+        if (( NEED_INSTALL == 1 )); then
+          if [[ "$NEED_CLIPPY" == "true" ]]; then
+            rustup toolchain install stable --profile minimal --component clippy
+          else
+            rustup toolchain install stable --profile minimal
+          fi
+          rustup default stable
+        fi
+        rustc --version
+
+    - name: Cache Rust build artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: "desktop -> target"
+        cache-on-failure: true
+        shared-key: ${{ inputs.cache-key }}

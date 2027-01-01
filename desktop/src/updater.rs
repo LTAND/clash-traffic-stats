@@ -454,10 +454,6 @@ pub fn expected_upgrade_asset(
             format!("ClashTrafficStats-v{version}-macos-arm64.dmg"),
             UpgradeKind::MacOsDmg,
         )),
-        ("macos", "x86_64", _) => Some((
-            format!("ClashTrafficStats-v{version}-macos-x64.dmg"),
-            UpgradeKind::MacOsDmg,
-        )),
         ("linux", "x86_64", true) => Some((
             format!("ClashTrafficStats-v{version}-linux-x64-portable.tar.gz"),
             UpgradeKind::LinuxPortableTarGz,
@@ -1923,13 +1919,8 @@ mod tests {
                 UpgradeKind::MacOsDmg
             ))
         );
-        assert_eq!(
-            expected_upgrade_asset(v, true, "macos", "x86_64"),
-            Some((
-                "ClashTrafficStats-v0.6.2-macos-x64.dmg".into(),
-                UpgradeKind::MacOsDmg
-            ))
-        );
+        assert_eq!(expected_upgrade_asset(v, false, "macos", "x86_64"), None);
+        assert_eq!(expected_upgrade_asset(v, true, "macos", "x86_64"), None);
         assert_eq!(
             expected_upgrade_asset(v, true, "linux", "x86_64"),
             Some((

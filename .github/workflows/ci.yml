@@ -1,4 +1,4 @@
-name: CI (Windows, macOS & Linux)
+name: CI (Windows, macOS arm64 & Linux)
 
 on:
   pull_request:
@@ -7,6 +7,7 @@ on:
       - dev
     paths-ignore:
       - "README*.md"
+      - "desktop/README.md"
       - "docs/**"
       - "LICENSE"
       - "CONTRIBUTING.md"
@@ -21,6 +22,7 @@ on:
       - dev
     paths-ignore:
       - "README*.md"
+      - "desktop/README.md"
       - "docs/**"
       - "LICENSE"
       - "CONTRIBUTING.md"
@@ -36,129 +38,217 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "3"
+  CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_STRIP: debuginfo
+  CARGO_PROFILE_TEST_STRIP: debuginfo
+  RUST_BACKTRACE: short
 
 jobs:
+  preflight:
+    name: Metadata, Privacy & Change Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust_changed: ${{ steps.gate.outputs.rust_changed }}
+    steps:
+      - name: Checkout source (blobless shallow history)
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 50
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Validate manifests, CHANGELOG, AGENTS.md hygiene & changed paths
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PYTHONUTF8: "1"
+        run: |
+          set -euo pipefail
+          pwsh -NoProfile -NonInteractive -File scripts/release.ps1 -Check
+
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          # 1. Enforce AGENTS.md tracked-file & sensitive-path hygiene in <50ms
+          tracked = subprocess.check_output(["git", "ls-files"], text=True, encoding="utf-8").splitlines()
+          forbidden_names = {"traffic.db", "traffic.db-shm", "traffic.db-wal", "settings.json"}
+          binary_exts = {".png", ".ico", ".icns", ".rgba", ".lock"}
+          bad_patterns = [
+              ("API/GitHub Token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,}|sk-[A-Za-z0-9]{32,})\b")),
+              ("Private Key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |PRIVATE )?PRIVATE KEY-----")),
+              ("Windows Local User Path", re.compile(r"(?i)\b[A-Z]:\\Users\\(?!Public\b|Default\b|runneradmin\b|alice\b|bob\b|test\b|demo\b|example\b|user\b|<)[^\\\s\"']+\\")),
+              ("Unix Local User Path", re.compile(r"(?<![A-Za-z0-9_])/(?:Users|home)/(?!runner\b|ubuntu\b|alice\b|bob\b|test\b|demo\b|example\b|user\b|<)[A-Za-z0-9._-]+/")),
+          ]
+
+          violations = []
+          for rel in tracked:
+              p = pathlib.Path(rel)
+              if p.name in forbidden_names or rel.startswith(("desktop/target/", "dist-artifacts/")) or rel.endswith(".pdb"):
+                  violations.append(f"Forbidden tracked artifact: {rel}")
+                  continue
+              if p.suffix.lower() in binary_exts or not p.is_file():
+                  continue
+              text = p.read_text(encoding="utf-8", errors="ignore")
+              for label, rx in bad_patterns:
+                  m = rx.search(text)
+                  if m:
+                      violations.append(f"{label} detected in {rel}: {m.group(0)}")
+
+          if violations:
+              print("AGENTS.md privacy/hygiene check FAILED:", file=sys.stderr)
+              for v in violations:
+                  print(f"  - {v}", file=sys.stderr)
+              sys.exit(1)
+
+          # 2. Detect whether Rust/CI files changed so changelog/release-only commits skip 3 OS VMs
+          event = os.environ.get("EVENT_NAME", "")
+          rust_changed = True
+
+          def affects_rust_ci(path: str) -> bool:
+              if path == "desktop/README.md":
+                  return False
+              return (
+                  path.startswith("desktop/")
+                  or path.startswith(".github/actions/")
+                  or path == ".github/workflows/ci.yml"
+              )
+
+          try:
+              changed = None
+              if event == "pull_request":
+                  base_ref = os.environ.get("BASE_REF", "").strip()
+                  if base_ref:
+                      subprocess.run(
+                          ["git", "fetch", "--no-tags", "--depth=50", "origin", base_ref],
+                          check=True,
+                          stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL,
+                      )
+                      out = subprocess.check_output(
+                          ["git", "diff", "--name-only", "FETCH_HEAD...HEAD"],
+                          text=True,
+                          encoding="utf-8",
+                      )
+                      changed = [line.strip() for line in out.splitlines() if line.strip()]
+              elif event == "push":
+                  before = os.environ.get("PUSH_BEFORE", "").strip()
+                  if before and set(before) != {"0"}:
+                      out = subprocess.check_output(
+                          ["git", "diff", "--name-only", f"{before}..HEAD"],
+                          text=True,
+                          encoding="utf-8",
+                      )
+                      changed = [line.strip() for line in out.splitlines() if line.strip()]
+
+              if changed is not None and len(changed) > 0:
+                  rust_changed = any(affects_rust_ci(f) for f in changed)
+                  print(f"Changed files ({len(changed)}): {changed}")
+          except Exception as exc:
+              print(f"Change detection fallback -> running full Rust matrix ({exc})")
+              rust_changed = True
+
+          val = "true" if rust_changed else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"rust_changed={val}\n")
+          print(f"Preflight OK (rust_changed={val})")
+          PY
+
   check-windows:
-    name: Clippy, Test & Metadata (windows-latest)
+    name: Clippy & Tests (windows-latest)
+    needs: preflight
+    if: needs.preflight.outputs.rust_changed == 'true'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust
         with:
           need-clippy: "true"
-          cache-key: win-gpui-ci-v2
+          cache-key: win-gpui-ci-v3
           compile-shaders: "true"
 
       - name: Clippy (all targets, -D warnings)
         shell: pwsh
         working-directory: desktop
-        run: cargo clippy --all-targets --no-deps -- -D warnings
+        run: cargo clippy --locked --all-targets --no-deps -- -D warnings
 
-      - name: Unit tests
+      - name: Unit & E2E self-test suite
         shell: pwsh
         working-directory: desktop
-        run: cargo test
-
-      - name: Self-test smoke check
-        shell: pwsh
-        working-directory: desktop
-        run: cargo run -- --self-test
-
-      - name: Release metadata check
-        shell: pwsh
-        run: powershell -ExecutionPolicy Bypass -File scripts/release.ps1 -Check
+        run: cargo test --locked --bins
 
   check-macos:
-    name: Clippy, Test & Self-Test (macos-latest)
+    name: Clippy & Tests (macos-latest arm64)
+    needs: preflight
+    if: needs.preflight.outputs.rust_changed == 'true'
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
-
-      - name: Ensure Rust toolchain with clippy
-        run: |
-          if ! command -v rustc >/dev/null 2>&1 || ! cargo clippy --version >/dev/null 2>&1; then
-            rustup toolchain install stable --profile minimal --component clippy
-            rustup default stable
-          fi
-          rustc --version
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "desktop -> target"
-          cache-on-failure: false
-          shared-key: macos-gpui-ci-v1
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup macOS Apple Silicon Rust environment
+        uses: ./.github/actions/setup-macos-rust
+        with:
+          need-clippy: "true"
+          cache-key: macos-arm64-gpui-ci-v2
 
       - name: Clippy (all targets, -D warnings)
         working-directory: desktop
-        run: cargo clippy --all-targets --no-deps -- -D warnings
+        run: cargo clippy --locked --all-targets --no-deps -- -D warnings
 
-      - name: Unit tests
+      - name: Unit & E2E self-test suite
         working-directory: desktop
-        run: cargo test
-
-      - name: Self-test smoke check
-        working-directory: desktop
-        run: cargo run -- --self-test
+        run: cargo test --locked --bins
 
   check-linux:
-    name: Clippy, Test & Self-Test (ubuntu-22.04)
+    name: Clippy & Tests (ubuntu-22.04 x64)
+    needs: preflight
+    if: needs.preflight.outputs.rust_changed == 'true'
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
-
-      - name: Install Linux GUI/DBus build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libx11-dev \
-            libxcb1-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libwayland-dev \
-            libvulkan-dev \
-            libdbus-1-dev
-
-      - name: Ensure Rust toolchain with clippy
-        run: |
-          if ! command -v rustc >/dev/null 2>&1 || ! cargo clippy --version >/dev/null 2>&1; then
-            rustup toolchain install stable --profile minimal --component clippy
-            rustup default stable
-          fi
-          rustc --version
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "desktop -> target"
-          cache-on-failure: false
-          shared-key: linux-gpui-ci-v1
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Linux Rust environment
+        uses: ./.github/actions/setup-linux-rust
+        with:
+          need-clippy: "true"
+          cache-key: linux-gpui-ci-v2
 
       - name: Clippy (all targets, -D warnings)
         working-directory: desktop
-        run: cargo clippy --all-targets --no-deps -- -D warnings
+        run: cargo clippy --locked --all-targets --no-deps -- -D warnings
 
-      - name: Unit tests
+      - name: Unit & E2E self-test suite
         working-directory: desktop
-        run: cargo test
-
-      - name: Self-test smoke check
-        working-directory: desktop
-        run: cargo run -- --self-test
+        run: cargo test --locked --bins

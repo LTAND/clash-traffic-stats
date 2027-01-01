@@ -13,7 +13,7 @@
   <a href="https://github.com/LTAND/clash-traffic-stats/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="https://github.com/LTAND/clash-traffic-stats/releases/latest"><img src="https://img.shields.io/github/v/release/LTAND/clash-traffic-stats?include_prereleases&amp;label=release" alt="Latest Release" /></a>
   <a href="https://github.com/LTAND/clash-traffic-stats/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/CI-Windows%20%7C%20macOS%20%7C%20Linux-2563EB.svg" alt="CI Platforms" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64%2Fx64%20%7C%20Linux%20x64-059669.svg" alt="Platforms" />
+  <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20arm64%20%7C%20Linux%20x64-059669.svg" alt="Platforms" />
 </p>
 
 <p align="center">
@@ -64,7 +64,6 @@
 | Windows x64 | `ClashTrafficStats-vX.Y.Z-windows-x64-setup.exe` | 标准安装（免提权、双语 NSIS 向导） | `%LOCALAPPDATA%\ClashTrafficStats\` |
 | Windows x64 | `ClashTrafficStats-vX.Y.Z-windows-x64-portable.zip` | 真绿色便携（含 `.portable` 标记，解压即用） | 程序同目录 `./traffic.db` 与 `./settings.json` |
 | macOS Apple Silicon | `ClashTrafficStats-vX.Y.Z-macos-arm64.dmg` | M1/M2/M3/M4 拖入 `/Applications` 即用 | `~/Library/Application Support/ClashTrafficStats/` |
-| macOS Intel | `ClashTrafficStats-vX.Y.Z-macos-x64.dmg` | Intel Mac 拖入 `/Applications` 即用 | `~/Library/Application Support/ClashTrafficStats/` |
 | Linux x64 | `ClashTrafficStats-vX.Y.Z-linux-x64.deb` | Ubuntu 22.04+ / Debian 12+ / Mint / Deepin | `~/.local/share/ClashTrafficStats/` |
 | Linux x64 | `ClashTrafficStats-vX.Y.Z-linux-x64-portable.tar.gz` | 全发行版通用便携版（含 `.portable` 标记） | 解压目录 `./traffic.db` 与 `./settings.json` |
 
@@ -109,8 +108,8 @@ cargo test --manifest-path desktop\Cargo.toml
 
 ### macOS
 ```bash
-# Apple Silicon（Intel 请传 --target x86_64-apple-darwin）
-bash desktop/scripts/package_macos.sh --target aarch64-apple-darwin
+# Apple Silicon (arm64)
+bash desktop/scripts/package_macos.sh
 ```
 
 ### Linux (Ubuntu 22.04+)

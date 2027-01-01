@@ -1,4 +1,4 @@
-name: Production Release (Windows, macOS & Linux)
+name: Production Release (Windows x64, macOS arm64 & Linux x64)
 
 on:
   push:
@@ -11,6 +11,7 @@ on:
       - "SECURITY.md"
       - "docs/**"
       - "README*.md"
+      - "desktop/README.md"
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/PULL_REQUEST_TEMPLATE.md"
       - ".github/workflows/ci.yml"
@@ -19,10 +20,10 @@ on:
   workflow_dispatch:
     inputs:
       run_tests:
-        description: "Run Rust unit tests (always runs on push to main)"
+        description: "Run extra cargo test --release pass (CI tests dev/PRs; binary --self-test always runs)"
         required: false
         type: boolean
-        default: true
+        default: false
       publish_release:
         description: "Publish packaged binaries to GitHub Releases"
         required: false
@@ -30,11 +31,13 @@ on:
         default: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "3"
+  CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
 
@@ -46,17 +49,31 @@ jobs:
   preflight:
     name: Preflight Version & CHANGELOG Gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - name: Checkout source
+      - name: Sparse checkout release manifests
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/release.ps1
+            desktop/Cargo.toml
+            desktop/packaging/installer.nsi
+            desktop/assets/app.rc
+            desktop/packaging/macos/Info.plist
+            CHANGELOG.md
 
       - name: Validate manifests and CHANGELOG
         id: check
         shell: pwsh
         run: |
-          pwsh -File scripts/release.ps1 -Check
+          $ErrorActionPreference = "Stop"
+          & ./scripts/release.ps1 -Check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $cargo = Get-Content -Raw -Encoding UTF8 "desktop/Cargo.toml"
@@ -72,23 +89,20 @@ jobs:
     name: Build & Package Windows (x64)
     needs: preflight
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Setup Windows Rust environment
         uses: ./.github/actions/setup-windows-rust
         with:
           need-clippy: "false"
-          cache-key: win-gpui-release-v2
-          compile-shaders: "false"
-
-      - name: Cache NSIS installation
-        uses: actions/cache@v5
-        with:
-          path: C:\Program Files (x86)\NSIS
-          key: win-nsis-v1
+          cache-key: win-gpui-release-v3
+          compile-shaders: "true"
 
       - name: Ensure NSIS is available
         shell: pwsh
@@ -99,140 +113,119 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Build, test, smoke-check & package Windows artifacts
+      - name: Build, smoke-check & package Windows artifacts
         shell: pwsh
         run: |
-          $args = @("-ExecutionPolicy", "Bypass", "-File", "desktop/scripts/package_windows.ps1", "-RequireInstaller")
-          if ("${{ github.event_name }}" -ne "push" -and "${{ inputs.run_tests }}" -ne "true") {
-            $args += "-SkipTests"
+          $ErrorActionPreference = "Stop"
+          $extra = @{ RequireInstaller = $true }
+          if ("${{ inputs.run_tests }}" -ne "true") {
+            $extra["SkipTests"] = $true
           }
-          powershell @args
+          & ./desktop/scripts/package_windows.ps1 @extra
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload Windows release artifacts (7 days)
+      - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v6
         with:
           name: pkg-windows
           path: |
             dist-artifacts/*.exe
             dist-artifacts/*.zip
-          retention-days: 7
+          compression-level: 0
+          retention-days: 3
           if-no-files-found: error
 
   package-macos:
-    name: Build & Package macOS (${{ matrix.arch }})
+    name: Build & Package macOS (arm64)
     needs: preflight
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-            runner: macos-latest
-          - arch: x64
-            target: x86_64-apple-darwin
-            runner: macos-15-intel
+    runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
-
-      - name: Ensure Rust toolchain & Darwin target
-        run: |
-          if ! command -v rustc >/dev/null 2>&1; then
-            rustup toolchain install stable --profile minimal
-            rustup default stable
-          fi
-          rustup target add ${{ matrix.target }}
-          rustc --version
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "desktop -> target"
-          cache-on-failure: false
-          shared-key: macos-${{ matrix.arch }}-gpui-release-v1
+          fetch-depth: 1
+          persist-credentials: false
 
-      - name: Build, test, smoke-check & package macOS ${{ matrix.arch }} DMG
+      - name: Setup macOS Apple Silicon Rust environment
+        uses: ./.github/actions/setup-macos-rust
+        with:
+          need-clippy: "false"
+          cache-key: macos-arm64-gpui-release-v2
+
+      - name: Build, smoke-check & package macOS arm64 DMG
         run: |
+          set -euo pipefail
           extra=""
-          if [[ "${{ github.event_name }}" != "push" && "${{ inputs.run_tests }}" != "true" ]]; then
+          if [[ "${{ inputs.run_tests }}" != "true" ]]; then
             extra="--skip-tests"
           fi
-          bash desktop/scripts/package_macos.sh --target ${{ matrix.target }} --out-dir dist-artifacts $extra
+          bash desktop/scripts/package_macos.sh --out-dir dist-artifacts $extra
 
-      - name: Upload macOS ${{ matrix.arch }} release artifact (7 days)
+      - name: Upload macOS arm64 release artifact
         uses: actions/upload-artifact@v6
         with:
-          name: pkg-macos-${{ matrix.arch }}
+          name: pkg-macos-arm64
           path: dist-artifacts/*.dmg
-          retention-days: 7
+          compression-level: 0
+          retention-days: 3
           if-no-files-found: error
 
   package-linux:
     name: Build & Package Linux (x64)
     needs: preflight
     runs-on: ubuntu-22.04
-    timeout-minutes: 35
+    timeout-minutes: 25
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
-
-      - name: Install Linux GUI/DBus build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libx11-dev \
-            libxcb1-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libwayland-dev \
-            libvulkan-dev \
-            libdbus-1-dev
-
-      - name: Ensure Rust toolchain
-        run: |
-          if ! command -v rustc >/dev/null 2>&1; then
-            rustup toolchain install stable --profile minimal
-            rustup default stable
-          fi
-          rustc --version
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "desktop -> target"
-          cache-on-failure: false
-          shared-key: linux-gpui-release-v1
+          fetch-depth: 1
+          persist-credentials: false
 
-      - name: Build, test, smoke-check & package Linux artifacts
+      - name: Setup Linux Rust environment
+        uses: ./.github/actions/setup-linux-rust
+        with:
+          need-clippy: "false"
+          cache-key: linux-gpui-release-v2
+
+      - name: Build, smoke-check & package Linux artifacts
         run: |
+          set -euo pipefail
           extra=""
-          if [[ "${{ github.event_name }}" != "push" && "${{ inputs.run_tests }}" != "true" ]]; then
+          if [[ "${{ inputs.run_tests }}" != "true" ]]; then
             extra="--skip-tests"
           fi
           bash desktop/scripts/package_linux.sh --out-dir dist-artifacts $extra
 
-      - name: Upload Linux release artifacts (7 days)
+      - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v6
         with:
           name: pkg-linux
           path: |
             dist-artifacts/*.deb
             dist-artifacts/*.tar.gz
-          retention-days: 7
+          compression-level: 0
+          retention-days: 3
           if-no-files-found: error
 
   publish-release:
     name: Publish Unified GitHub Release
     needs: [preflight, package-windows, package-macos, package-linux]
     if: github.event_name == 'push' || inputs.publish_release != false
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout source
+      - name: Sparse checkout CHANGELOG.md
         uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: CHANGELOG.md
 
       - name: Download all platform artifacts
         uses: actions/download-artifact@v7
@@ -240,11 +233,12 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate unified SHA256SUMS.txt & release notes
+      - name: Verify 5-asset completeness, SHA256SUMS.txt & release notes
         env:
           VER: ${{ needs.preflight.outputs.version }}
           PYTHONUTF8: "1"
         run: |
+          set -euo pipefail
           rm -f release-assets/SHA256SUMS.txt
           (
             cd release-assets
@@ -257,6 +251,23 @@ jobs:
           from pathlib import Path
 
           ver = os.environ["VER"]
+          expected_assets = sorted([
+              f"ClashTrafficStats-v{ver}-windows-x64-setup.exe",
+              f"ClashTrafficStats-v{ver}-windows-x64-portable.zip",
+              f"ClashTrafficStats-v{ver}-macos-arm64.dmg",
+              f"ClashTrafficStats-v{ver}-linux-x64.deb",
+              f"ClashTrafficStats-v{ver}-linux-x64-portable.tar.gz",
+          ])
+          actual_assets = sorted(
+              p.name
+              for p in Path("release-assets").iterdir()
+              if p.is_file() and p.name != "SHA256SUMS.txt"
+          )
+          if actual_assets != expected_assets:
+              raise SystemExit(
+                  f"Release asset mismatch!\nExpected: {expected_assets}\nActual:   {actual_assets}"
+              )
+
           cl = Path("CHANGELOG.md").read_text(encoding="utf-8")
           m = re.search(rf"(?ms)^## \[{re.escape(ver)}\](?:\s*-\s*(\d{{4}}-\d{{2}}-\d{{2}}))?\s*\n(.*?)(?=^## \[|\Z)", cl)
           date_str = m.group(1) if (m and m.group(1)) else ""
@@ -289,7 +300,6 @@ jobs:
               f"| `ClashTrafficStats-v{ver}-windows-x64-setup.exe` | Windows x64 | 中英双语免提权安装包（NSIS） |",
               f"| `ClashTrafficStats-v{ver}-windows-x64-portable.zip` | Windows x64 | 真绿色便携版（含 `.portable`，数据存放在 `./traffic.db`） |",
               f"| `ClashTrafficStats-v{ver}-macos-arm64.dmg` | macOS Apple Silicon | M1/M2/M3/M4 临时签名 `.app` 镜像 |",
-              f"| `ClashTrafficStats-v{ver}-macos-x64.dmg` | macOS Intel | Intel Mac 临时签名 `.app` 镜像 |",
               f"| `ClashTrafficStats-v{ver}-linux-x64.deb` | Linux x64（Debian/Ubuntu） | 安装启动器、桌面入口与图标 |",
               f"| `ClashTrafficStats-v{ver}-linux-x64-portable.tar.gz` | Linux x64（通用发行版） | 解压即用便携版（含 `.portable`，数据存放在 `./traffic.db`） |",
               "",
@@ -316,7 +326,6 @@ jobs:
               f"| `ClashTrafficStats-v{ver}-windows-x64-setup.exe` | Windows x64 | Bilingual per-user NSIS installer |",
               f"| `ClashTrafficStats-v{ver}-windows-x64-portable.zip` | Windows x64 | True portable ZIP (`.portable` -> `./traffic.db`) |",
               f"| `ClashTrafficStats-v{ver}-macos-arm64.dmg` | macOS Apple Silicon | M1/M2/M3/M4 ad-hoc signed `.app` DMG |",
-              f"| `ClashTrafficStats-v{ver}-macos-x64.dmg` | macOS Intel | Intel Mac ad-hoc signed `.app` DMG |",
               f"| `ClashTrafficStats-v{ver}-linux-x64.deb` | Linux x64 (Debian/Ubuntu) | Installs launcher, desktop entry & hicolor icons |",
               f"| `ClashTrafficStats-v{ver}-linux-x64-portable.tar.gz` | Linux x64 (All distros) | True portable tarball (`.portable` -> `./traffic.db`) |",
               "",

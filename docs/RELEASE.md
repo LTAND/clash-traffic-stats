@@ -27,9 +27,8 @@ pwsh -File scripts/release.ps1 -Check
 .\desktop\scripts\package_windows.ps1
 ```
 ```bash
-# macOS (Apple Silicon / Intel)
-bash desktop/scripts/package_macos.sh --target aarch64-apple-darwin
-bash desktop/scripts/package_macos.sh --target x86_64-apple-darwin
+# macOS (Apple Silicon arm64)
+bash desktop/scripts/package_macos.sh
 
 # Linux (Ubuntu 22.04+ / Debian 12+)
 bash desktop/scripts/package_linux.sh
@@ -45,10 +44,9 @@ bash desktop/scripts/package_linux.sh
 - `ClashTrafficStats-v<version>-windows-x64-setup.exe`
 - `ClashTrafficStats-v<version>-windows-x64-portable.zip`
 - `ClashTrafficStats-v<version>-macos-arm64.dmg`
-- `ClashTrafficStats-v<version>-macos-x64.dmg`
 - `ClashTrafficStats-v<version>-linux-x64.deb`
 - `ClashTrafficStats-v<version>-linux-x64-portable.tar.gz`
-- `SHA256SUMS.txt`（全部 6 个资产的统一 SHA-256 校验值）
+- `SHA256SUMS.txt`（全部 5 个资产的统一 SHA-256 校验值）
 
 ---
 
@@ -63,7 +61,7 @@ Managed across 4 manifests via `scripts/release.ps1` (compatible with both Windo
 
 ### 2. Local Packaging
 - **Windows**: `.\desktop\scripts\package_windows.ps1`
-- **macOS**: `bash desktop/scripts/package_macos.sh --target aarch64-apple-darwin` (or `x86_64-apple-darwin`)
+- **macOS (Apple Silicon)**: `bash desktop/scripts/package_macos.sh`
 - **Linux**: `bash desktop/scripts/package_linux.sh`
 
 ### 3. Release Workflow (`dev` → `main`)
@@ -76,7 +74,6 @@ Managed across 4 manifests via `scripts/release.ps1` (compatible with both Windo
 - `ClashTrafficStats-v<version>-windows-x64-setup.exe`
 - `ClashTrafficStats-v<version>-windows-x64-portable.zip`
 - `ClashTrafficStats-v<version>-macos-arm64.dmg`
-- `ClashTrafficStats-v<version>-macos-x64.dmg`
 - `ClashTrafficStats-v<version>-linux-x64.deb`
 - `ClashTrafficStats-v<version>-linux-x64-portable.tar.gz`
 - `SHA256SUMS.txt`
