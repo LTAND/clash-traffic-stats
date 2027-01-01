@@ -922,7 +922,7 @@ dependencies = [
 
 [[package]]
 name = "clash-traffic-stats-desktop"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "async-channel",
  "gpui-kit",

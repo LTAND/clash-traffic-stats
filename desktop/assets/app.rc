@@ -1,8 +1,8 @@
 1 ICON "icon.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,6,3,0
-PRODUCTVERSION 0,6,3,0
+FILEVERSION 0,6,4,0
+PRODUCTVERSION 0,6,4,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -15,11 +15,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Clash Traffic Stats"
             VALUE "FileDescription", "Clash Traffic Stats Desktop Client"
-            VALUE "FileVersion", "0.6.3.0"
+            VALUE "FileVersion", "0.6.4.0"
             VALUE "InternalName", "ClashTrafficStats"
             VALUE "OriginalFilename", "ClashTrafficStats.exe"
             VALUE "ProductName", "Clash Traffic Stats"
-            VALUE "ProductVersion", "0.6.3"
+            VALUE "ProductVersion", "0.6.4"
         END
     END
     BLOCK "VarFileInfo"

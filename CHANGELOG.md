@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.4] - 2027-01-01
+
+### 中文
+
+#### 变更
+- **移除 macOS Intel（`x86_64`）打包支持**：移除 `macos-15-intel` CI/Release 矩阵、发版说明表格行与 `updater.rs` 的 Intel 资产映射；macOS 仅保留 Apple Silicon（`arm64`）原生构建，并去掉冗余 `--target` 以复用宿主机过程宏依赖。
+
+#### 优化
+- **CI 与 Release 流水线提速重构**：新增 5 秒稀疏检出 `preflight`（集成 `AGENTS.md` 隐私门禁与非 Rust 变更跳过三端虚拟机），补齐 Linux `clang + ld.lld` 快速链接与官方源精简刷新、Windows Defender 编译器进程级排除；移除 CI 重复的二次全量链接（`cargo run -- --self-test`）及 Release 双重 ThinLTO 重编译，启用 `cache-on-failure: true` 与零重压缩产物上传。
+
+### English
+
+#### Changed
+- **Dropped macOS Intel (`x86_64`) target**: Removed the `macos-15-intel` CI/Release matrix job, download table entry, and Intel asset mapping in `updater.rs`. macOS releases now build natively for Apple Silicon (`arm64`) without redundant `--target` flags to reuse host proc-macro artifacts.
+
+#### Improved
+- **Faster CI and Release pipelines**: Added a blobless shallow `preflight` job enforcing `AGENTS.md` hygiene and skipping OS VMs for non-Rust changes, Linux `clang + ld.lld` fast linking with scoped official apt refresh, and Windows Defender compiler exclusions. Removed duplicate `--self-test` re-linking and double ThinLTO rebuilds, enabled `cache-on-failure: true`, and switched artifact uploads to zero-recompression.
+
 ## [0.6.3] - 2027-01-01
 
 ### 中文
