@@ -79,6 +79,7 @@ pub enum UpgradeProgress {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpgradeAction {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     QuitApp,
     #[cfg_attr(windows, allow(dead_code))]
     OpenedPackage(PathBuf),
